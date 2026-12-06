@@ -18,6 +18,11 @@
 #   * M2 (v2.10): `pypiIndex`/`pipTimeoutMs` reach the child argv/env, and the
 #     vendored checker fails fast (<= 90 s) on an unreachable pip index while
 #     recording the `skipped` reason;
+#   * N1/N6 (v2.13/v2.18, 2026-12-06 second batch): `/health.capabilities`
+#     advertises `tool`/`prompt`; the host-surfaces harness loads the real Host
+#     module, calls `cli_doctor_report.execute` (read-only, never spawns),
+#     checks the `cli-doctor.summary` prompt section and the exported Config
+#     schema, and proves the plugin still loads without schemastery;
 #   * the v1 fence / 405 / 404 / boot-manifest assertions are all kept.
 #
 # Two servers are booted so the matrix stays fast and deterministic:
@@ -125,6 +130,26 @@ if [ "$MISSING" -ne 0 ]; then
   exit 3
 fi
 
+# N6 (v2.18): @deepseek-ai/schemastery is a normal dependency (not a peer), and
+# a local `link:` install needs `npm install` in dsh/ before the Config schema
+# can be projected. The no-schemastery path is covered by the host harness.
+assert_file "host agent-surface harness present" "$E2E_DIR/host-surfaces.mjs"
+assert_file "@deepseek-ai/schemastery is installed in dsh/node_modules" "$PKG_DIR/node_modules/@deepseek-ai/schemastery/package.json"
+DEP_DECL="$(node -e '
+  const p = require(process.argv[1]);
+  const declared = p.dependencies && p.dependencies["@deepseek-ai/schemastery"];
+  process.stdout.write(declared === undefined ? "<missing>" : String(declared));
+' "$PKG_DIR/package.json")"
+say "dsh/package.json dependency @deepseek-ai/schemastery: $DEP_DECL"
+assert_eq "package.json declares @deepseek-ai/schemastery as a normal dependency" "~3.19.0" "$DEP_DECL"
+PEER_DECL="$(node -e '
+  const p = require(process.argv[1]);
+  process.stdout.write(Object.keys(p.peerDependencies || {}).filter((name) => name.startsWith("@deepseek-ai/dsh")).join(","));
+' "$PKG_DIR/package.json")"
+assert_eq "no @deepseek-ai/dsh peer dependencies are declared" "" "$PEER_DECL"
+SCHEMA_VERSION="$(node -e 'process.stdout.write(String(require(process.argv[1]).version))' "$PKG_DIR/node_modules/@deepseek-ai/schemastery/package.json")"
+say "installed @deepseek-ai/schemastery version: $SCHEMA_VERSION"
+
 # ------------------------------------------------------------- profile setup
 hdr "1. scratch profile + plugin add"
 if [ "$FRESH" -eq 1 ]; then
@@ -189,6 +214,91 @@ for key in autoCheck staleAfterHours keepHistory checkTimeoutMs; do
     skip "dump-config has no v2 config key: $key (cordis.patch.yml default block not updated?)"
   fi
 done
+
+# ------------------------------------- host agent surfaces + Config schema
+hdr "2b. host agent surfaces: cli_doctor_report, prompt summary, Config schema (N1/N6)"
+HOST_SURFACES="$E2E_DIR/host-surfaces.mjs"
+node "$HOST_SURFACES" >"$LOGDIR/host-surfaces.log" 2>&1
+HS_RC=$?
+say "host-surfaces exit=$HS_RC"
+tail -8 "$LOGDIR/host-surfaces.log"
+assert_eq "host surfaces harness exit code" "0" "$HS_RC"
+for needle in \
+  "PASS: apply registers exactly one agent tool" \
+  "PASS: tool name" \
+  "PASS: tool parameters forbid unknown keys" \
+  "PASS: execute never spawns a diagnosis" \
+  "PASS: prompt section name" \
+  "PASS: prompt is empty before the first diagnosis" \
+  "PASS: prompt line stays within 400 characters" \
+  "PASS: capabilities.tool is true while registered" \
+  "PASS: capabilities.prompt is true while registered" \
+  "PASS: capabilities.tool is false when absent" \
+  "PASS: capabilities.prompt is false when absent" \
+  "PASS: the module still loads without schemastery" \
+  "PASS: no Config is exported without schemastery"; do
+  assert_contains "host surfaces: $needle" "$needle" "$LOGDIR/host-surfaces.log"
+done
+assert_not_contains "host surfaces harness reports no failure" "FAIL:" "$LOGDIR/host-surfaces.log"
+
+# The live agent Inspect provider (Config.listConfigs) is not reachable from a
+# child-process e2e run; its CLI projection, `--dump-config-schema`, carries the
+# same per-entry JSON Schema. The cli-doctor entry must show the six-key Config
+# schema with the resolveConfig defaults (CONTRACT §v2.18).
+"$DSH_BIN" --profile "$PROFILE" --dump-config-schema >"$LOGDIR/dump-config-schema.json" 2>"$LOGDIR/dump-config-schema.err"
+SCHEMA_RC=$?
+say "dump-config-schema exit=$SCHEMA_RC (platform carrier warnings may keep it non-zero)"
+say "dump-config-schema stderr tail: $(tail -3 "$LOGDIR/dump-config-schema.err" | tr '\n' ' ')"
+assert_valid_json "dump-config-schema emits a JSON document" "$LOGDIR/dump-config-schema.json"
+node -e '
+  const fs = require("node:fs");
+  const schema = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  const defs = schema.$defs && typeof schema.$defs === "object" ? schema.$defs : {};
+  // The loader names each projected Config schema definition after a counter
+  // (e.g. $defs.config109), so find it by shape instead of by name: the six
+  // declared keys with the resolveConfig defaults.
+  let entrySchema = null;
+  const looksLikeCliDoctor = (candidate) => {
+    const props = candidate && candidate.properties;
+    return Boolean(props && props.autoCheck && props.staleAfterHours && props.keepHistory
+      && props.checkTimeoutMs && props.pypiIndex && props.pipTimeoutMs);
+  };
+  for (const definition of Object.values(defs)) {
+    if (!definition || typeof definition !== "object") continue;
+    const branches = [
+      definition,
+      ...(Array.isArray(definition.anyOf) ? definition.anyOf : []),
+      ...(Array.isArray(definition.allOf) ? definition.allOf : []),
+    ];
+    for (const branch of branches) {
+      if (looksLikeCliDoctor(branch)) { entrySchema = branch; break; }
+    }
+    if (entrySchema) break;
+  }
+  if (!entrySchema) {
+    // Fallback: walk the whole document for a config schema with those keys.
+    const walk = (node) => {
+      if (entrySchema || node === null || typeof node !== "object") return;
+      if (looksLikeCliDoctor(node)) { entrySchema = node; return; }
+      for (const value of Object.values(node)) walk(value);
+    };
+    walk(schema);
+  }
+  const verdict = { found: entrySchema !== null, keys: "", autoCheckDefault: null, staleAfterHoursDefault: null, pipTimeoutMsDefault: null };
+  if (entrySchema) {
+    const props = entrySchema.properties;
+    verdict.keys = Object.keys(props).sort().join(",");
+    verdict.autoCheckDefault = props.autoCheck && props.autoCheck.default !== undefined ? props.autoCheck.default : null;
+    verdict.staleAfterHoursDefault = props.staleAfterHours ? props.staleAfterHours.default : null;
+    verdict.pipTimeoutMsDefault = props.pipTimeoutMs ? props.pipTimeoutMs.default : null;
+  }
+  fs.writeFileSync(process.argv[2], JSON.stringify(verdict, null, 2));
+' "$LOGDIR/dump-config-schema.json" "$LOGDIR/host-config-schema.json"
+assert_json "the loader projects a cli-doctor Config schema" "$LOGDIR/host-config-schema.json" "found" "true"
+assert_json "the schema declares exactly the implemented keys" "$LOGDIR/host-config-schema.json" "keys" "autoCheck,checkTimeoutMs,keepHistory,pipTimeoutMs,pypiIndex,staleAfterHours"
+assert_json "the schema default autoCheck" "$LOGDIR/host-config-schema.json" "autoCheckDefault" "true"
+assert_json "the schema default staleAfterHours" "$LOGDIR/host-config-schema.json" "staleAfterHoursDefault" "12"
+assert_json "the schema default pipTimeoutMs" "$LOGDIR/host-config-schema.json" "pipTimeoutMsDefault" "90000"
 
 # ------------------------------------------------------- contract fixtures
 hdr "3. contract fixtures (stub checker + canned report)"
@@ -481,6 +591,8 @@ assert_json "health busy" "$LOGDIR/health.body" "busy" "false"
 assert_json "health advertises snapshot capability" "$LOGDIR/health.body" "capabilities.snapshot" "true"
 assert_json "health advertises history capability" "$LOGDIR/health.body" "capabilities.history" "true"
 assert_json "health advertises cancel capability" "$LOGDIR/health.body" "capabilities.cancel" "true"
+assert_json "health advertises the agent tool capability" "$LOGDIR/health.body" "capabilities.tool" "true"
+assert_json "health advertises the prompt-summary capability" "$LOGDIR/health.body" "capabilities.prompt" "true"
 assert_json "health lastCheck is null before any run" "$LOGDIR/health.body" "lastCheck" "null"
 assert_matches "health content-type is JSON" "content-type: application/json" "$LOGDIR/health.headers"
 assert_matches "health cache-control no-store" "cache-control: no-store" "$LOGDIR/health.headers"

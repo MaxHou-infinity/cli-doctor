@@ -16,12 +16,18 @@
  * human review only, and the document never instructs the reader (or an agent)
  * to execute an upgrade. The plugin has no execution path at all.
  *
+ * Every fixed sentence comes from the injected dictionary (CONTRACT.md §v2.17);
+ * the report body `check.js` produces (`scope`, `note`, `operational_review`)
+ * stays verbatim. `meta.dict` accepts a flat dictionary object or a translate
+ * function such as the platform's `locale.bind(ns)`, and defaults to `zh`.
+ *
  * @module dsh-cli-doctor/client/report
  */
+import { toTranslate } from './locale.js';
 import {
-  KIND_DEP,
   KIND_TOOL,
   SUMMARY_FIELDS,
+  depRiskLabel,
   formatDuration,
   formatScope,
   formatTimestamp,
@@ -35,10 +41,8 @@ import {
   skippedChecks,
   statusFor,
   summarize,
+  summaryLabel,
 } from './view.js';
-
-/** Placeholder for a missing note/scope/value, so table cells never go blank. */
-const PLACEHOLDER = '未标注';
 
 /** Text of a possibly missing field, or null. */
 function textOf(value) {
@@ -48,41 +52,43 @@ function textOf(value) {
 }
 
 /** `current → latest` version line, or a placeholder. */
-function versionLine(item) {
-  const current = textOf(item && item.current) || '未核验';
-  const latest = textOf(item && item.latest) || '目标待核验';
+function versionLine(item, t) {
+  const current = textOf(item && item.current) || t('report.value.unverified');
+  const latest = textOf(item && item.latest) || t('report.value.targetUnknown');
   return `${current} → ${latest}`;
 }
 
 /** One-line dependency impact summary for a tool/dep entry. */
-function impactSummary(item) {
+function impactSummary(item, t) {
   const tool = item && typeof item === 'object' ? item : {};
   const impact = tool.impact && typeof tool.impact === 'object' ? tool.impact : null;
-  if (!impact || impact.checked !== true) return '依赖检查：未完成或该生态暂不支持。';
+  if (!impact || impact.checked !== true) return t('report.impact.unchecked');
   const dependents = Array.isArray(impact.dependents) ? impact.dependents.length : 0;
   const indirect = Array.isArray(impact.indirect) ? impact.indirect.length : 0;
   const uncertain = Array.isArray(impact.uncertain) ? impact.uncertain.length : 0;
-  const scope = textOf(impact.scope) || PLACEHOLDER;
-  return `直接依赖 ${dependents} 个 · 间接依赖 ${indirect} 个 · 待核验 ${uncertain} 项；范围：${scope}。`;
+  const scope = textOf(impact.scope) || t('report.value.unknown');
+  return t('report.impact.summary', { dependents, indirect, uncertain, scope });
 }
 
 /** Appended lines for one tool in the actionable section. */
-function toolDetailLines(item) {
-  const [status] = statusFor(item, KIND_TOOL);
-  const [recommendation, , explanation] = recommendationFor(item, KIND_TOOL);
+function toolDetailLines(item, t) {
+  const [status] = statusFor(item, KIND_TOOL, t);
+  const [recommendation, , explanation] = recommendationFor(item, KIND_TOOL, t);
   const lines = [
-    `- 当前版本：${textOf(item && item.current) || '未核验'}`,
-    `- 目标版本：${textOf(item && item.latest) || '目标待核验'}`,
-    `- 状态：${status}`,
-    `- 建议：${recommendation}${explanation ? ` — ${explanation}` : ''}`,
+    `- ${t('report.detail.current', { value: textOf(item && item.current) || t('report.value.unverified') })}`,
+    `- ${t('report.detail.latest', { value: textOf(item && item.latest) || t('report.value.targetUnknown') })}`,
+    `- ${t('report.detail.status', { value: status })}`,
+    `- ${explanation
+      ? t('report.detail.recommendationWhy', { value: recommendation, why: explanation })
+      : t('report.detail.recommendation', { value: recommendation })}`,
   ];
   const command = textOf(item && item.upgrade_cmd);
-  if (command) lines.push(`- 升级命令（本插件不执行，仅供人工核对）：\`${command}\``);
+  if (command) lines.push(`- ${t('report.detail.command', { command })}`);
   const anomaly = textOf(item && item.version_line_anomaly);
-  if (anomaly && anomaly !== 'true' && anomaly !== 'false') lines.push(`- 版本线提示：${anomaly}`);
-  lines.push(`- 依赖影响：${impactSummary(item)}`);
+  if (anomaly && anomaly !== 'true' && anomaly !== 'false') lines.push(`- ${t('report.detail.versionLine', { value: anomaly })}`);
+  lines.push(`- ${t('report.detail.impact', { value: impactSummary(item, t) })}`);
   const note = textOf(item && item.note);
-  if (note) lines.push(`- 备注：${note}`);
+  if (note) lines.push(`- ${t('report.detail.note', { value: note })}`);
   return lines;
 }
 
@@ -91,16 +97,18 @@ function toolDetailLines(item) {
  *
  * @param report - the Host report (CONTRACT.md §4; missing/null tolerated).
  * @param meta - panel-side context: `pluginVersion`, `checkedAt`, `mode`,
- *   `elapsedMs`, `stale`, the Host's `degraded` entries and an optional `now`
- *   epoch (for deterministic relative-time text in tests). Omitted fields fall
+ *   `elapsedMs`, `stale`, the Host's `degraded` entries, an optional `now`
+ *   epoch (for deterministic relative-time text in tests) and an optional `dict`
+ *   (dictionary or translate function; defaults to `zh`). Omitted fields fall
  *   back to the report.
  * @returns the Markdown document.
  */
 export function buildMarkdownReport(report, meta = {}) {
   const safeReport = report && typeof report === 'object' ? report : {};
   const safeMeta = meta && typeof meta === 'object' ? meta : {};
+  const t = toTranslate(safeMeta.dict);
   const now = typeof safeMeta.now === 'number' && Number.isFinite(safeMeta.now) ? safeMeta.now : Date.now();
-  const counts = summarize(safeReport);
+  const counts = summarize(safeReport, t);
   const checkedAt = textOf(safeMeta.checkedAt) || textOf(safeReport.generated_at);
   const mode = textOf(safeMeta.mode);
   const elapsedMs = Number.isFinite(safeMeta.elapsedMs)
@@ -113,134 +121,178 @@ export function buildMarkdownReport(report, meta = {}) {
   const degraded = normalizeDegraded([
     ...(Array.isArray(safeMeta.degraded) ? safeMeta.degraded : []),
     ...(Array.isArray(safeReport.degraded) ? safeReport.degraded : []),
-  ]);
-  const blocks = groupReport(safeReport);
+  ], t);
+  const blocks = groupReport(safeReport, t);
   const lines = [];
 
-  lines.push('# CLI Doctor 诊断报告', '');
-  lines.push('> 本插件只做只读检查，不执行、也不代为执行任何升级动作；插件不提供自动执行入口，命令仅供人工核对。', '');
+  lines.push(t('report.title'), '');
+  lines.push(t('report.readOnlyBanner'), '');
 
-  lines.push('## 基本信息', '');
-  lines.push(`- 插件版本：${pluginVersion || '未标注'}`);
-  lines.push(`- 生成时间：${formatTimestamp(safeReport.generated_at)}`);
-  lines.push(`- 检查时间：${checkedAt ? `${formatTimestamp(checkedAt)}（${relativeTime(checkedAt, now)}）` : '时间未知'}`);
-  lines.push(`- 检查模式：${modeLabel(mode) || '未标注'}`);
-  lines.push(`- 耗时：${formatDuration(elapsedMs)}`);
-  lines.push(`- 检查范围：${formatScope(safeReport)}`);
-  lines.push(`- 数据状态：${stale ? '已过期（上次检查距今可能已不准确，建议重新诊断）' : '有效（来自最近一次成功检查）'}`);
-  if (modeCaveat(mode)) lines.push(`- 模式提示：${modeCaveat(mode)}`);
+  lines.push(t('report.section.basics'), '');
+  lines.push(`- ${t('report.field.pluginVersion', { value: pluginVersion || t('report.value.unknown') })}`);
+  lines.push(`- ${t('report.field.generatedAt', { value: formatTimestamp(safeReport.generated_at, t) })}`);
+  lines.push(`- ${checkedAt
+    ? t('report.field.checkedAtWithAge', { value: formatTimestamp(checkedAt, t), age: relativeTime(checkedAt, now, t) })
+    : t('report.field.checkedAt', { value: t('report.value.timeUnknown') })}`);
+  lines.push(`- ${t('report.field.mode', { value: modeLabel(mode, t) || t('report.value.unknown') })}`);
+  lines.push(`- ${t('report.field.elapsed', { value: formatDuration(elapsedMs, t) })}`);
+  lines.push(`- ${t('report.field.scope', { value: formatScope(safeReport, t) })}`);
+  lines.push(`- ${t('report.field.dataState', { value: stale ? t('report.dataState.stale') : t('report.dataState.fresh') })}`);
+  if (modeCaveat(mode, t)) lines.push(`- ${t('report.field.modeCaveat', { value: modeCaveat(mode, t) })}`);
   if (degraded.length) {
-    const managers = degraded.map((entry) => degradedManagerLabel(entry.manager));
-    lines.push(`- 降级项：${degraded.length}（${[...new Set(managers)].join('、')}）`);
+    const managers = degraded.map((entry) => degradedManagerLabel(entry.manager, t));
+    lines.push(`- ${t('report.field.degraded', { count: degraded.length, managers: [...new Set(managers)].join(t('report.listSeparator')) })}`);
   }
   lines.push('');
 
-  lines.push('## 汇总计数', '');
-  lines.push('| 指标 | 数量 |', '| --- | ---: |');
-  for (const [field, label] of SUMMARY_FIELDS) lines.push(`| ${label} | ${counts[field]} |`);
-  lines.push(`| 依赖包 | ${counts.depCount} |`);
-  lines.push(`| 依赖冲突 | ${counts.conflictCount} |`);
-  lines.push(`| 依赖待核验 | ${counts.uncertainCount} |`);
-  lines.push('', '> 前五项只统计工具层，与面板顶部计数一致；依赖数字单独统计。', '');
+  lines.push(t('report.section.summary'), '');
+  lines.push(t('report.summary.header'), t('report.summary.divider'));
+  for (const [field] of SUMMARY_FIELDS) lines.push(`| ${summaryLabel(field, t)} | ${counts[field]} |`);
+  lines.push(`| ${t('report.summary.depCount')} | ${counts.depCount} |`);
+  lines.push(`| ${depRiskLabel('conflictCount', t)} | ${counts.conflictCount} |`);
+  lines.push(`| ${depRiskLabel('uncertainCount', t)} | ${counts.uncertainCount} |`);
+  lines.push('', t('report.summary.note'), '');
 
-  lines.push('## 可行动工具明细', '');
+  lines.push(t('report.section.actionable'), '');
   let actionableCount = 0;
   for (const block of blocks) {
-    const actionable = block.tools.filter((tool) => statusFor(tool, KIND_TOOL)[1] !== 'steady');
+    const actionable = block.tools.filter((tool) => statusFor(tool, KIND_TOOL, t)[1] !== 'steady');
     if (!actionable.length) continue;
     lines.push(`### ${block.title}`, '');
     for (const tool of actionable) {
       actionableCount += 1;
-      const name = textOf(tool && tool.name) || '未知工具';
+      const name = textOf(tool && tool.name) || t('report.value.unknownTool');
       lines.push(`#### ${name}`, '');
-      for (const line of toolDetailLines(tool)) lines.push(line);
+      for (const line of toolDetailLines(tool, t)) lines.push(line);
       lines.push('');
     }
   }
-  if (!actionableCount) lines.push('- 本次未发现需要处理的可行动工具。', '');
+  if (!actionableCount) lines.push(`- ${t('report.actionable.none')}`, '');
 
-  lines.push('## 依赖冲突与待核验', '');
+  lines.push(t('report.section.dependencies'), '');
   const conflictLines = [];
   const uncertainLines = [];
   for (const block of blocks) {
     for (const dep of block.deps) {
-      const name = textOf(dep && dep.name) || '未知依赖';
+      const name = textOf(dep && dep.name) || t('report.value.unknownDep');
       const impact = dep && dep.impact && typeof dep.impact === 'object' ? dep.impact : {};
       for (const entry of Array.isArray(impact.conflicts) ? impact.conflicts : []) {
         const target = entry && typeof entry === 'object' ? entry : {};
-        const conflictName = textOf(target.name) || '未知依赖';
+        const conflictName = textOf(target.name) || t('report.value.unknownDep');
         const requirement = textOf(target.requirement);
-        conflictLines.push(`- ${name}（${versionLine(dep)}）：${conflictName}${requirement ? ` · ${requirement}` : ''}`);
+        conflictLines.push(`- ${t('report.dep.conflictLine', {
+          name,
+          versions: versionLine(dep, t),
+          target: requirement ? t('report.dep.conflictTarget', { name: conflictName, requirement }) : conflictName,
+        })}`);
       }
       for (const entry of Array.isArray(impact.uncertain) ? impact.uncertain : []) {
         const target = entry && typeof entry === 'object' ? entry : {};
-        const uncertainName = textOf(target.name) || '未知依赖';
+        const uncertainName = textOf(target.name) || t('report.value.unknownDep');
         const requirement = textOf(target.requirement);
-        const reason = textOf(target.reason) || '待核验';
-        uncertainLines.push(`- ${name}（${versionLine(dep)}）：${uncertainName}${requirement ? ` · ${requirement}` : ''} · ${reason}`);
+        const reason = textOf(target.reason) || t('report.dep.reasonFallback');
+        uncertainLines.push(`- ${t('report.dep.conflictLine', {
+          name,
+          versions: versionLine(dep, t),
+          target: requirement
+            ? t('report.dep.uncertainTarget', { name: uncertainName, requirement, reason })
+            : t('report.dep.uncertainTargetPlain', { name: uncertainName, reason }),
+        })}`);
       }
     }
   }
-  lines.push(`### 依赖冲突（${conflictLines.length} 条）`, '');
+  lines.push(t('report.dep.conflicts', { count: conflictLines.length }), '');
   if (conflictLines.length) lines.push(...conflictLines);
-  else lines.push('- 未发现依赖冲突。');
+  else lines.push(`- ${t('report.dep.noConflicts')}`);
   lines.push('');
-  lines.push(`### 依赖待核验（${uncertainLines.length} 条）`, '');
+  lines.push(t('report.dep.uncertain', { count: uncertainLines.length }), '');
   if (uncertainLines.length) lines.push(...uncertainLines);
-  else lines.push('- 未发现待核验依赖。');
+  else lines.push(`- ${t('report.dep.noUncertain')}`);
   lines.push('');
 
-  lines.push('## 已是最新工具', '');
+  lines.push(t('report.section.steady'), '');
   let steadyCount = 0;
   for (const block of blocks) {
     const steady = block.tools
-      .filter((tool) => statusFor(tool, KIND_TOOL)[1] === 'steady')
+      .filter((tool) => statusFor(tool, KIND_TOOL, t)[1] === 'steady')
       .map((tool) => textOf(tool && tool.name))
       .filter(Boolean);
     if (!steady.length) continue;
     steadyCount += steady.length;
-    lines.push(`- ${block.title}（${steady.length}）：${steady.join('、')}`);
+    lines.push(`- ${t('report.steady.line', { title: block.title, count: steady.length, names: steady.join(t('report.listSeparator')) })}`);
   }
-  if (!steadyCount) lines.push('- 未发现已是最新的工具。');
+  if (!steadyCount) lines.push(`- ${t('report.steady.none')}`);
   lines.push('');
 
-  lines.push('## 未检查项与降级说明', '');
+  lines.push(t('report.section.skipped'), '');
   const skipped = skippedChecks(safeReport);
   if (skipped.length) {
-    for (const entry of skipped) lines.push(`- 未检查：${entry}`);
+    for (const entry of skipped) lines.push(`- ${t('report.skipped.line', { value: entry })}`);
   }
   if (degraded.length) {
-    lines.push(`### 降级项（${degraded.length}）`, '');
+    lines.push(t('report.degraded.heading', { count: degraded.length }), '');
     for (const entry of degraded) {
-      const manager = degradedManagerLabel(entry.manager);
-      const detail = entry.detail ? ` — ${entry.detail}` : '';
-      lines.push(`- ${manager}：${entry.reasonLabel}${detail}`);
+      const manager = degradedManagerLabel(entry.manager, t);
+      lines.push(`- ${entry.detail
+        ? t('report.degraded.line', { manager, reason: entry.reasonLabel, detail: entry.detail })
+        : t('report.degraded.lineNoDetail', { manager, reason: entry.reasonLabel })}`);
     }
-    lines.push('', '> 该生态未联网核对，不计入依赖冲突/待核验结论。', '');
+    lines.push('', t('report.degraded.note'), '');
   }
-  if (!skipped.length && !degraded.length) lines.push('- 本次未报告跳过项或降级项。');
+  if (!skipped.length && !degraded.length) lines.push(`- ${t('report.degraded.none')}`);
   lines.push('');
 
-  lines.push('## 状态与建议语义', '');
-  lines.push('- 有可用更新：存在可比较的候选新版本（或需进一步核验），不代表可以直接升级。');
-  lines.push('- 建议更新：依赖影响检查完成且未发现声明冲突，命令仍需人工在终端决定是否执行。');
-  lines.push('- 需核验或暂缓：存在未确认的可选依赖、版本约束冲突、大版本跨越或未完成的依赖检查。');
-  lines.push('- 目标待核验：缺少可靠的目标版本，无法判断是否需要升级。');
-  lines.push('- 版本线异常：候选版本低于已装版本，应先核对发布频道和版本线。');
-  lines.push('- 候选更新 · 待核验：依赖条目没有过期标记，只能作为候选更新看待。');
+  lines.push(t('report.section.semantics'), '');
+  lines.push(`- ${t('report.semantics.update')}`);
+  lines.push(`- ${t('report.semantics.recommended')}`);
+  lines.push(`- ${t('report.semantics.review')}`);
+  lines.push(`- ${t('report.semantics.unknown')}`);
+  lines.push(`- ${t('report.semantics.anomaly')}`);
+  lines.push(`- ${t('report.semantics.depCandidate')}`);
   lines.push('');
 
-  lines.push('## 只读说明', '');
-  lines.push('- 插件只读取本机 CLI 工具与依赖的版本信息，不执行、不代为执行任何升级动作，也不提供自动执行入口。');
-  lines.push('- 升级命令只用于人工核对；是否执行、何时执行由用户自行决定。');
+  lines.push(t('report.section.readOnly'), '');
+  lines.push(`- ${t('report.readOnly.policy')}`);
+  lines.push(`- ${t('report.readOnly.commands')}`);
   lines.push('');
 
-  lines.push('## 数据来源', '');
-  lines.push('- 数据来源：本机 CLI Doctor 只读检查（`check.js --json --no-update`），未扫描其他项目目录或虚拟环境。');
-  lines.push(`- 检查时间：${checkedAt ? formatTimestamp(checkedAt) : '时间未知'}；报告生成时间：${formatTimestamp(safeReport.generated_at)}。`);
+  lines.push(t('report.section.source'), '');
+  lines.push(`- ${t('report.source.data')}`);
+  lines.push(`- ${t('report.source.times', {
+    checkedAt: checkedAt ? formatTimestamp(checkedAt, t) : t('report.value.timeUnknown'),
+    generatedAt: formatTimestamp(safeReport.generated_at, t),
+  })}`);
   lines.push('');
 
   return `${lines.join('\n').replace(/\n{3,}/g, '\n\n')}`;
+}
+
+/**
+ * Build the toolbar's 「复制全部建议命令」 clipboard text (CONTRACT.md §v2.15).
+ *
+ * Only entries whose recommendation tone is `recommended` are included — never
+ * `review`/`blocked` tools — and every command carries a source comment so the
+ * paste target stays auditable. Commands are for human review only; the plugin
+ * never executes them.
+ *
+ * @param report - the Host report (anything; null tolerated).
+ * @param dict - dictionary or translate function (defaults to `zh`).
+ * @returns the clipboard text, or '' when there is nothing safe to copy.
+ */
+export function buildRecommendedCommands(report, dict) {
+  const t = toTranslate(dict);
+  const lines = [];
+  for (const block of groupReport(report, t)) {
+    for (const tool of block.tools) {
+      if (recommendationFor(tool, KIND_TOOL, t)[1] !== 'recommended') continue;
+      const command = textOf(tool && tool.upgrade_cmd);
+      if (!command) continue;
+      const name = textOf(tool && tool.name) || t('report.value.unknownTool');
+      lines.push(t('report.commands.comment', { title: block.title, name }));
+      lines.push(command);
+    }
+  }
+  return lines.join('\n');
 }
 
 /**

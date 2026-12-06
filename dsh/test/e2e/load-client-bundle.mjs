@@ -140,7 +140,7 @@ const returnedDisposer = moduleExports.apply(ctx)
 eq('apply returns a disposer', 'function', typeof returnedDisposer)
 
 const injects = registrationsSeen.filter((entry) => entry.kind === 'inject').map((entry) => entry.seat)
-eq('injected seats', 'sidebar.panellist,main', injects.join(','))
+eq('injected seats', 'sidebar.panellist,main,shell.overlay,plugins.row.config', injects.join(','))
 
 const sidebar = registrationsSeen.find(
   (entry) => entry.kind === 'register' && entry.options && entry.options.name === 'sidebar.panellist',
@@ -163,6 +163,32 @@ else {
   eq('main component is CliDoctorPanel', true, main.component === moduleExports.CliDoctorPanel)
 }
 
+// v2.16: the frame-wide completion notice (N4).
+const overlay = registrationsSeen.find(
+  (entry) => entry.kind === 'register' && entry.options && entry.options.name === 'shell.overlay',
+)
+if (!overlay) bad('shell.overlay registration missing')
+else {
+  eq('overlay seat name', 'shell.overlay', overlay.options.name)
+  eq('overlay cell id', 'cli-doctor.notify', overlay.options.id)
+  eq('overlay order', 60, overlay.options.order)
+  eq('overlay label', 'CLI Doctor 通知', overlay.options.label)
+  eq('overlay component is CliDoctorOverlay', true, overlay.component === moduleExports.CliDoctorOverlay)
+}
+
+// v2.18: the Plugins-page configuration entry (N6 client half).
+const configRow = registrationsSeen.find(
+  (entry) => entry.kind === 'register' && entry.options && entry.options.name === 'plugins.row.config',
+)
+if (!configRow) bad('plugins.row.config registration missing')
+else {
+  eq('config seat name', 'plugins.row.config', configRow.options.name)
+  eq('config cell key', 'dsh-cli-doctor#cli-doctor', configRow.options.key)
+  eq('config component is CliDoctorConfigPage', true, configRow.component === moduleExports.CliDoctorConfigPage)
+  eq('config registration declares no locale option (silent degradation)',
+    undefined, configRow.options.locale)
+}
+
 eq('registers bound to ctx.effect', 1, effectRan)
 
 section('disposal')
@@ -173,7 +199,7 @@ section('disposal')
 // inject handles, not a retained `register` disposer.
 returnedDisposer()
 const disposedInjects = registrationsSeen.filter((entry) => entry.kind === 'inject-disposed').length
-eq('both inject handles disposed', 2, disposedInjects)
+eq('every inject handle disposed', 4, disposedInjects)
 let secondDisposeThrew = false
 try { returnedDisposer() } catch { secondDisposeThrew = true }
 eq('disposal is idempotent', false, secondDisposeThrew)
@@ -207,7 +233,7 @@ try {
     const url = typeof input === 'string' ? input : input?.url ?? ''
     const method = (init.method ?? 'GET').toUpperCase()
     if (method === 'GET' && url.includes('/api/cli-doctor/health')) {
-      return new Response(JSON.stringify({ ok: true, version: '0.3.0', busy: false }), { status: 200, headers: { 'content-type': 'application/json' } })
+      return new Response(JSON.stringify({ ok: true, version: '0.4.0', busy: false }), { status: 200, headers: { 'content-type': 'application/json' } })
     }
     if (method === 'GET' && url.includes('/api/cli-doctor/snapshot')) {
       return new Response(JSON.stringify({ ok: true, snapshot: null, busy: false, cache: { ttlMs: 12 * 60 * 60 * 1000, autoCheck: false } }), { status: 200, headers: { 'content-type': 'application/json' } })
@@ -251,7 +277,7 @@ try {
   else bad('bundle does not carry the read-only footer copy')
   if ((container.textContent ?? '').includes('CLI Doctor')) ok('panel shows the CLI Doctor title')
   else bad('panel does not show the CLI Doctor title', html.slice(0, 400))
-  if ((container.textContent ?? '').includes('0.3.0')) ok('panel shows the Host-reported plugin version')
+  if ((container.textContent ?? '').includes('0.4.0')) ok('panel shows the Host-reported plugin version')
   else bad('panel does not show the Host-reported version', html.slice(0, 400))
   // v2.8 copy actions only exist once a report is rendered.
   if (!html.includes('复制报告') && !html.includes('复制原始 JSON')) ok('first paint (no report) offers no copy action')
@@ -284,6 +310,33 @@ try {
     ['degraded-run copy', '最近一次检查已降级'],
     ['degraded markdown section', '### 降级项（'],
     ['degraded reason label', '未联网核对最新版本'],
+    // v2.14/v2.15/v2.16/v2.17/v2.18 surface
+    ['sidebar badge marker', 'data-dsh-cli-doctor-badge'],
+    ['sidebar badge degraded marker', 'data-degraded'],
+    ['sidebar badge title key', 'badge.titleDegraded'],
+    ['overlay marker', 'data-dsh-cli-doctor-overlay'],
+    ['overlay window-drag exclusion', 'data-window-drag-exclude'],
+    ['overlay open action copy', '查看看板'],
+    ['overlay dismiss copy', '忽略'],
+    ['overlay completion copy', '诊断完成'],
+    ['config page marker', 'data-dsh-cli-doctor-config'],
+    ['config page read-only marker', 'data-dsh-cli-doctor-config-readonly'],
+    ['config save marker', 'data-dsh-cli-doctor-config-save'],
+    ['locale namespace', 'cliDoctor'],
+    ['locale dictionary key', 'summary.updateCount'],
+    ['english dictionary copy', 'Fast check (no online version comparison)'],
+    ['toolbar marker', 'data-dsh-cli-doctor-toolbar'],
+    ['toolbar search marker', 'data-dsh-cli-doctor-search'],
+    ['toolbar search value marker', 'data-dsh-cli-doctor-search-value'],
+    ['compact row marker', 'data-dsh-cli-doctor-row'],
+    ['row detail marker', 'data-dsh-cli-doctor-detail'],
+    ['history diff marker', 'data-dsh-cli-doctor-diff'],
+    ['fast entry copy', '快速检查'],
+    ['copy-all-commands copy', '复制全部建议命令'],
+    ['row command copy copy', '复制命令'],
+    ['history diff title', '与上次相比'],
+    ['config form field marker', 'data-dsh-cli-doctor-config-field'],
+    ['config title copy', 'CLI Doctor 配置'],
   ]) {
     if (source.includes(needle)) ok(`bundle carries the ${label}`)
     else bad(`bundle is missing the ${label}`, `looked for ${JSON.stringify(needle)}`)
@@ -357,6 +410,437 @@ try {
   truthy('package.json keeps the web client declaration', pkg.dsh?.client?.platform === 'web')
 } catch (error) {
   bad('display metadata check threw', error && error.message ? error.message : String(error))
+}
+
+
+/* ------------------------- N2/N4/N5/N6 shell surface (§v2.14-§v2.18) --- */
+
+/** Assign the jsdom window globals React DOM needs (same set as first paint). */
+function adoptWindow(window) {
+  globalThis.window = window
+  globalThis.document = window.document
+  Object.defineProperty(globalThis, 'navigator', { value: window.navigator, configurable: true })
+  for (const key of ['HTMLElement', 'Element', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'CustomEvent',
+    'SVGElement', 'DocumentFragment', 'Text', 'DOMParser', 'MutationObserver', 'CSSStyleDeclaration']) {
+    if (window[key] !== undefined) globalThis[key] = window[key]
+  }
+  globalThis.getComputedStyle = window.getComputedStyle.bind(window)
+  globalThis.requestAnimationFrame = window.requestAnimationFrame.bind(window)
+  globalThis.cancelAnimationFrame = window.cancelAnimationFrame.bind(window)
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+}
+
+/** Mount one React element into a detached jsdom container. */
+async function mountShell(React, createRoot, element) {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  await React.act(async () => { root.render(element) })
+  return {
+    container,
+    root,
+    async rerender(next) { await React.act(async () => { root.render(next) }) },
+    async unmount() {
+      await React.act(async () => { root.unmount() })
+      container.remove()
+    },
+  }
+}
+
+/** Let React and promise chains settle, inside act. */
+async function settleAct(React, times = 4) {
+  for (let index = 0; index < times; index += 1) {
+    await React.act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+  }
+}
+
+/** One report with a single recommended update, used by the notice tests. */
+const SHELL_REPORT = {
+  generated_at: '2026-11-06T00:00:00.000Z',
+  elapsed_ms: 1200,
+  managers: {
+    homebrew: {
+      tools: [{
+        name: 'ripgrep', current: '14.0.0', latest: '14.1.1', outdated: true,
+        upgrade_cmd: 'brew upgrade ripgrep',
+        impact: { checked: true, dependents: [], indirect: [], conflicts: [], uncertain: [] },
+      }],
+      deps: [],
+    },
+  },
+}
+
+section('v2.14 sidebar badge: one-shot summary fetch, no timer (real React, jsdom)')
+try {
+  const { JSDOM } = nodeRequire('jsdom')
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:19390/', pretendToBeVisual: true })
+  adoptWindow(dom.window)
+  const React = bundleRequire('react')
+  const { createRoot } = nodeRequire('react-dom/client')
+  const fetchCalls = []
+  let snapshotPayload = null
+  globalThis.fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input?.url ?? ''
+    fetchCalls.push(url)
+    if (url.includes('/api/cli-doctor/snapshot')) {
+      return new Response(JSON.stringify(snapshotPayload ?? { ok: true, snapshot: null }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response(JSON.stringify({ ok: false, error: 'not-found' }), { status: 404, headers: { 'content-type': 'application/json' } })
+  }
+  dom.window.fetch = globalThis.fetch
+  const snapshotCalls = () => fetchCalls.filter((url) => url.includes('/api/cli-doctor/snapshot')).length
+  const badgeOf = (container) => container.querySelector('[data-dsh-cli-doctor-badge]')
+
+  moduleExports.store.resetStore()
+  snapshotPayload = {
+    ok: true,
+    busy: false,
+    snapshot: {
+      checkedAt: new Date().toISOString(),
+      mode: 'full',
+      summary: { updateCount: 42, degradedCount: 2, degraded: [{ manager: 'python_pip', reason: 'latest-unchecked' }] },
+      stale: false,
+    },
+  }
+  const updated = await mountShell(React, createRoot, React.createElement(moduleExports.CliDoctorIcon, { size: 16 }))
+  await settleAct(React, 6)
+  eq('badge requests the snapshot exactly once on mount', 1, snapshotCalls())
+  eq('badge requests the summary form (no full=1, no 150 KB body)', false, fetchCalls.some((url) => url.includes('full=1')))
+  const badgeUpdated = badgeOf(updated.container)
+  truthy('badge renders when updateCount > 0', badgeUpdated !== null, updated.container.innerHTML.slice(0, 300))
+  eq('badge text is summary.updateCount', '42', (badgeUpdated?.textContent ?? '').trim())
+  eq('a degraded run keeps the badge and marks it', 'true', badgeUpdated?.getAttribute('data-degraded'))
+  eq('badge is decorative (aria-hidden)', 'true', badgeUpdated?.getAttribute('aria-hidden'))
+  eq('badge is inside the sidebar glyph', 1, updated.container.querySelectorAll('[data-dsh-cli-doctor-icon]').length)
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  eq('badge never polls after its one-shot fetch', 1, snapshotCalls())
+  await updated.unmount()
+  eq('badge subscription released on unmount', 0, moduleExports.activeBadgeSubscriptions())
+
+  // Hidden when the snapshot is stale, and hidden when there is nothing to update.
+  fetchCalls.length = 0
+  snapshotPayload = {
+    ok: true,
+    snapshot: { checkedAt: new Date().toISOString(), mode: 'full', summary: { updateCount: 42 }, stale: true },
+  }
+  const stale = await mountShell(React, createRoot, React.createElement(moduleExports.CliDoctorIcon))
+  await settleAct(React)
+  eq('a stale snapshot hides the badge', null, badgeOf(stale.container))
+  await stale.unmount()
+
+  fetchCalls.length = 0
+  snapshotPayload = {
+    ok: true,
+    snapshot: { checkedAt: new Date().toISOString(), mode: 'full', summary: { updateCount: 0 }, stale: false },
+  }
+  const empty = await mountShell(React, createRoot, React.createElement(moduleExports.CliDoctorIcon))
+  await settleAct(React)
+  eq('updateCount 0 hides the badge (CONTRACT §v2.14)', null, badgeOf(empty.container))
+  await empty.unmount()
+
+  fetchCalls.length = 0
+  snapshotPayload = {
+    ok: true,
+    snapshot: { checkedAt: new Date().toISOString(), mode: 'full', summary: { updateCount: 120 }, stale: false },
+  }
+  const capped = await mountShell(React, createRoot, React.createElement(moduleExports.CliDoctorIcon))
+  await settleAct(React)
+  eq('counts above 99 render as 99+', '99+', (badgeOf(capped.container)?.textContent ?? '').trim())
+  await capped.unmount()
+
+  // A diagnosis the panel finishes updates the badge through the module store.
+  fetchCalls.length = 0
+  snapshotPayload = { ok: true, snapshot: null }
+  const storeDriven = await mountShell(React, createRoot, React.createElement(moduleExports.CliDoctorIcon))
+  await settleAct(React)
+  eq('no snapshot means no badge', null, badgeOf(storeDriven.container))
+  await React.act(async () => {
+    moduleExports.store.setState({ report: SHELL_REPORT, stale: false, degradedCount: 0, degraded: [] })
+  })
+  await settleAct(React, 2)
+  truthy('the store updates the badge after a completed check', badgeOf(storeDriven.container) !== null, storeDriven.container.innerHTML.slice(0, 300))
+  eq('store-driven badge shows the update count', '1', (badgeOf(storeDriven.container)?.textContent ?? '').trim())
+  await storeDriven.unmount()
+  moduleExports.store.resetStore()
+  try { dom.window.close() } catch { /* nothing to close */ }
+} catch (error) {
+  bad('sidebar badge check threw', error && error.message ? error.message : String(error))
+}
+
+section('v2.16 completion notice: DOM, window-drag exclusion, 20 s auto-dismiss (real React, jsdom)')
+try {
+  const { JSDOM } = nodeRequire('jsdom')
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:19390/', pretendToBeVisual: true })
+  adoptWindow(dom.window)
+  const React = bundleRequire('react')
+  const { createRoot } = nodeRequire('react-dom/client')
+  // Manual clock through the module's own seam (CONTRACT §v2.16 20 s notice).
+  let now = 0
+  let sequence = 0
+  const timers = new Map()
+  moduleExports.setNoticeClock({
+    setTimeout(callback, delay) {
+      sequence += 1
+      timers.set(sequence, { due: now + delay, callback })
+      return sequence
+    },
+    clearTimeout(handle) { timers.delete(handle) },
+  })
+  const advanceClock = (ms) => {
+    now += ms
+    for (const [handle, entry] of [...timers]) {
+      if (entry.due > now) continue
+      timers.delete(handle)
+      entry.callback()
+    }
+  }
+  const selectPanelCalls = []
+  const slots = {
+    inject(seat, callback) {
+      const dispose = callback()
+      return () => { if (typeof dispose === 'function') dispose() }
+    },
+    register() { return () => {} },
+  }
+  const ctx = {
+    slots,
+    effect(callback) { const dispose = callback(); return () => { if (typeof dispose === 'function') dispose() } },
+    get(name) {
+      if (name === 'layout') return { selectPanel: (id) => selectPanelCalls.push(id) }
+      return undefined
+    },
+  }
+  const dispose = moduleExports.apply(ctx)
+  moduleExports.store.resetStore()
+  eq('no notice before any diagnosis completes', null, moduleExports.getNotice())
+
+  const complete = async (mode = 'full') => {
+    await React.act(async () => { moduleExports.store.setState({ phase: 'running' }) })
+    await React.act(async () => {
+      moduleExports.store.setState({
+        phase: 'done', mode, report: SHELL_REPORT,
+        checkedAt: new Date().toISOString(), degraded: [], degradedCount: 0,
+      })
+    })
+    await settleAct(React, 2)
+  }
+
+  await complete('full')
+  const notice = moduleExports.getNotice()
+  truthy('a completed full run with actionable items shows a notice', notice !== null, JSON.stringify(notice))
+  eq('the notice counts actionable updates', 1, notice?.count)
+  const mounted = await mountShell(React, createRoot, React.createElement(moduleExports.CliDoctorOverlay))
+  await settleAct(React, 2)
+  const card = mounted.container.querySelector('[data-dsh-cli-doctor-overlay]')
+  truthy('the notice card is rendered', card !== null, mounted.container.innerHTML.slice(0, 300))
+  eq('the notice declares data-window-drag-exclude', 'true', card?.getAttribute('data-window-drag-exclude'))
+  eq('the notice is a polite status region', 'status', card?.getAttribute('role'))
+  truthy('the notice names the completion and count',
+    (card?.textContent ?? '').includes('诊断完成') && (card?.textContent ?? '').includes('1 项有可用更新'),
+    card?.textContent ?? '')
+  const dismiss = card?.querySelector('[data-dsh-cli-doctor-overlay-dismiss]')
+  await React.act(async () => { dismiss.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+  await settleAct(React, 2)
+  eq('忽略 dismisses the notice', null, moduleExports.getNotice())
+  eq('忽略 removes the card', null, mounted.container.querySelector('[data-dsh-cli-doctor-overlay]'))
+
+  await complete('full')
+  truthy('a second completion shows another notice', moduleExports.getNotice() !== null)
+  advanceClock(moduleExports.AUTO_DISMISS_MS)
+  await settleAct(React, 2)
+  eq('the notice auto-dismisses after 20 s', null, moduleExports.getNotice())
+
+  await React.act(async () => { moduleExports.store.setState({ phase: 'running' }) })
+  await React.act(async () => { moduleExports.store.setState({ phase: 'done', mode: 'fast', report: SHELL_REPORT, checkedAt: new Date().toISOString() }) })
+  await settleAct(React, 2)
+  eq('a fast run never shows the notice', null, moduleExports.getNotice())
+
+  await complete('full')
+  await mounted.rerender(React.createElement(moduleExports.CliDoctorOverlay))
+  await settleAct(React, 2)
+  const openButton = mounted.container.querySelector('[data-dsh-cli-doctor-overlay-open]')
+  truthy('查看看板 is offered', openButton !== null)
+  await React.act(async () => { openButton.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+  await settleAct(React, 2)
+  eq('查看看板 selects the CLI Doctor panel', 'cli-doctor', selectPanelCalls.join(','))
+  eq('查看看板 dismisses the notice', null, moduleExports.getNotice())
+
+  await mounted.unmount()
+  dispose()
+  moduleExports.resetNotice()
+  moduleExports.setNoticeClock(null)
+  eq('disposal cancels the pending notice timer', 0, timers.size)
+  try { dom.window.close() } catch { /* nothing to close */ }
+} catch (error) {
+  bad('completion notice check threw', error && error.message ? error.message : String(error))
+}
+
+section('v2.18 configuration page: read-only degradation + form lifecycle (real React, jsdom)')
+try {
+  const { JSDOM } = nodeRequire('jsdom')
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:19390/', pretendToBeVisual: true })
+  adoptWindow(dom.window)
+  const React = bundleRequire('react')
+  const { createRoot } = nodeRequire('react-dom/client')
+
+  moduleExports.setConfigForm(null)
+  const readonly = await mountShell(React, createRoot, React.createElement(moduleExports.CliDoctorConfigPage, { view: 'page' }))
+  await settleAct(React, 2)
+  const readonlyBox = readonly.container.querySelector('[data-dsh-cli-doctor-config-readonly]')
+  truthy('without a schema the page renders a read-only explanation', readonlyBox !== null, readonly.container.innerHTML.slice(0, 300))
+  eq('the read-only reason is noForm', 'noForm', readonlyBox?.getAttribute('data-dsh-cli-doctor-config-readonly'))
+  eq('the read-only page renders no controls', 0, readonly.container.querySelectorAll('input').length)
+  truthy('the read-only page explains the read-only setting list',
+    (readonly.container.textContent ?? '').includes('autoCheck') && (readonly.container.textContent ?? '').includes('cordis.patch.yml'),
+    readonly.container.textContent?.slice(0, 300) ?? '')
+  await readonly.unmount()
+
+  const summaryView = await mountShell(React, createRoot, React.createElement(moduleExports.CliDoctorConfigPage, { view: 'summary' }))
+  await settleAct(React, 2)
+  eq('view:"summary" renders the one-line summary only', 0, summaryView.container.querySelectorAll('input').length)
+  eq('view:"summary" renders no page container', null, summaryView.container.querySelector('[data-dsh-cli-doctor-config]'))
+  truthy('view:"summary" carries the config summary copy', (summaryView.container.textContent ?? '').includes('过期自动复查'), summaryView.container.textContent ?? '')
+  await summaryView.unmount()
+
+  const mutateCalls = []
+  const formSnapshot = {
+    status: 'ready', writable: true, revision: 3,
+    value: { autoCheck: true, staleAfterHours: 12, keepHistory: 20, checkTimeoutMs: 900000, pypiIndex: '', pipTimeoutMs: 90000 },
+  }
+  const form = {
+    getSnapshot() { return formSnapshot },
+    subscribe() { return () => {} },
+    async mutate(ops, revision) { mutateCalls.push({ ops, revision }); return true },
+  }
+  moduleExports.setConfigForm(form)
+  const editable = await mountShell(React, createRoot, React.createElement(moduleExports.CliDoctorConfigPage, { view: 'page' }))
+  await settleAct(React, 2)
+  eq('the form renders every implemented config key', moduleExports.CONFIG_FIELDS.length,
+    editable.container.querySelectorAll('[data-dsh-cli-doctor-config-field]').length)
+  eq('the form renders one checkbox for autoCheck', 1, editable.container.querySelectorAll('input[type="checkbox"]').length)
+  const saveButton = editable.container.querySelector('[data-dsh-cli-doctor-config-save]')
+  truthy('the page offers its own save control', saveButton !== null)
+  eq('save stays disabled before any edit', true, saveButton?.disabled)
+  const checkbox = editable.container.querySelector('#cli-doctor-config-autoCheck')
+  truthy('autoCheck is rendered as a checkbox', checkbox !== null)
+  await React.act(async () => { checkbox.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+  await settleAct(React, 2)
+  eq('save enables after an edit', false, saveButton?.disabled)
+  await React.act(async () => { saveButton.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+  await settleAct(React, 4)
+  eq('save writes one atomic op', 1, mutateCalls.length)
+  eq('the op sets autoCheck', 'set:autoCheck', mutateCalls[0]?.ops.map((op) => `${op.op}:${op.path[0]}`).join(','))
+  eq('the op carries the edited value', false, mutateCalls[0]?.ops[0]?.value)
+  eq('the op carries the read revision', 3, mutateCalls[0]?.revision)
+  truthy('the save result is confirmed', (editable.container.textContent ?? '').includes('已保存'), editable.container.textContent?.slice(0, 300) ?? '')
+  await editable.unmount()
+  moduleExports.setConfigForm(null)
+
+  // The owner may pass the form as a prop when the service is unreachable.
+  const fallbackSnapshot = { status: 'ready', writable: true, revision: 1, value: {} }
+  const fallbackForm = {
+    getSnapshot() { return fallbackSnapshot },
+    subscribe() { return () => {} },
+  }
+  const fallback = await mountShell(React, createRoot, React.createElement(moduleExports.CliDoctorConfigPage, { view: 'page', form: fallbackForm }))
+  await settleAct(React, 2)
+  eq('an owner-provided form is used as a fallback', moduleExports.CONFIG_FIELDS.length,
+    fallback.container.querySelectorAll('[data-dsh-cli-doctor-config-field]').length)
+  await fallback.unmount()
+
+  // apply() resolves ctx.configForms.get('cli-doctor') and installs it.
+  const resolvedIds = []
+  const serviceSnapshot = { status: 'ready', value: {}, writable: true }
+  const serviceForm = { getSnapshot() { return serviceSnapshot }, subscribe() { return () => {} } }
+  const slots = {
+    inject(seat, callback) { const dispose = callback(); return () => { if (typeof dispose === 'function') dispose() } },
+    register() { return () => {} },
+  }
+  const ctx = {
+    slots,
+    effect(callback) { const dispose = callback(); return () => { if (typeof dispose === 'function') dispose() } },
+    get(name) {
+      if (name === 'configForms') return { get: (id) => { resolvedIds.push(id); return serviceForm } }
+      return undefined
+    },
+  }
+  const dispose = moduleExports.apply(ctx)
+  eq('apply reads the config form by entry id', 'cli-doctor', resolvedIds.join(','))
+  eq('apply installs the service config form', true, moduleExports.getConfigForm() === serviceForm)
+  dispose()
+  eq('disposal clears the installed config form', null, moduleExports.getConfigForm())
+  try { dom.window.close() } catch { /* nothing to close */ }
+} catch (error) {
+  bad('configuration page check threw', error && error.message ? error.message : String(error))
+}
+
+section('v2.17 locale runtime: zh/en dictionaries, optional service wiring, English output')
+try {
+  const { JSDOM } = nodeRequire('jsdom')
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:19390/', pretendToBeVisual: true })
+  adoptWindow(dom.window)
+  const React = bundleRequire('react')
+  const { createRoot } = nodeRequire('react-dom/client')
+  const zh = moduleExports.ZH
+  const en = moduleExports.EN
+  const zhKeys = Object.keys(zh).sort()
+  const enKeys = Object.keys(en).sort()
+  eq('the dictionaries carry the whole UI (>= 300 keys)', true, zhKeys.length >= 300, String(zhKeys.length))
+  eq('en translates exactly the zh key set', JSON.stringify(zhKeys), JSON.stringify(enKeys))
+  eq('no zh value is blank', 0, zhKeys.filter((key) => typeof zh[key] !== 'string' || zh[key].trim() === '').length)
+  eq('no en value is blank', 0, enKeys.filter((key) => typeof en[key] !== 'string' || en[key].trim() === '').length)
+  eq('zh is the default when no runtime is installed', true, moduleExports.getTranslate() === undefined ? 'missing' : typeof moduleExports.getTranslate() === 'function')
+  const tEn = moduleExports.createTranslate(en)
+  eq('en translate: summary label', 'Updates available', tEn('summary.updateCount'))
+  eq('en translate: overlay count interpolation', '3 updates available', tEn('overlay.count', { count: 3 }))
+  eq('en translate: fast caveat mentions the missing comparison',
+    true, /not an upgrade conclusion/.test(tEn('mode.caveat.fast')))
+
+  const registered = []
+  const binds = []
+  let active = 'en'
+  const interpolate = (template, params) => String(template).replace(/\{(\w+)\}/g, (match, key) => (params && params[key] !== undefined ? String(params[key]) : match))
+  const localeService = {
+    register(namespace, id, dict) {
+      registered.push({ namespace, id, keys: Object.keys(dict).length })
+      return () => {}
+    },
+    bind(namespace) {
+      binds.push(namespace)
+      return (key, params) => {
+        const dict = active === 'en' ? en : zh
+        const template = Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key
+        return interpolate(template, params)
+      }
+    },
+  }
+  const slots = {
+    inject(seat, callback) { const dispose = callback(); return () => { if (typeof dispose === 'function') dispose() } },
+    register() { return () => {} },
+  }
+  const ctx = {
+    slots,
+    effect(callback) { const dispose = callback(); return () => { if (typeof dispose === 'function') dispose() } },
+    get(name) { return name === 'locale' ? localeService : undefined },
+  }
+  const dispose = moduleExports.apply(ctx)
+  eq('both dictionaries register under the cliDoctor namespace', 'cliDoctor,cliDoctor',
+    registered.map((entry) => entry.namespace).join(','))
+  eq('zh and en are both registered', 'zh,en', registered.map((entry) => entry.id).join(','))
+  eq('the registered dictionaries are the full UI dictionaries', true,
+    registered.every((entry) => entry.keys >= 300))
+  eq('bind() is called for the namespace', 'cliDoctor', binds.join(','))
+  eq('the active English locale translates panel copy', 'Fast', moduleExports.getTranslate()('mode.fast'))
+  eq('English summary copy reaches the component runtime', 'Updates available',
+    moduleExports.getTranslate()('summary.updateCount'))
+  active = 'zh'
+  eq('a language switch follows the bound namespace', '快速档', moduleExports.getTranslate()('mode.fast'))
+  dispose()
+  // The bundle still carries the English panel copy for the locale switch.
+  truthy('the bundle ships the English dictionary strings', source.includes('Fast check (no online version comparison)'))
+  try { dom.window.close() } catch { /* nothing to close */ }
+} catch (error) {
+  bad('locale runtime check threw', error && error.message ? error.message : String(error))
 }
 
 section('icon component')

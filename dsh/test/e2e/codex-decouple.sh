@@ -129,11 +129,57 @@ for f in check.js python_dependency_audit.py; do
 done
 
 hdr "5. DSH halves stay self-contained"
-if grep -rn "@deepseek-ai" "$PKG_DIR/src" "$PKG_DIR/lib" 2>/dev/null | grep -vE '^\S+:\s*(\*|//)' | grep -q .; then
-  bad "runtime import of a @deepseek-ai module found in dsh/src or dsh/lib:"
-  grep -rn "@deepseek-ai" "$PKG_DIR/src" "$PKG_DIR/lib" | head -10
+# v2.18 (N6) makes exactly one @deepseek-ai import legal: the *dynamic*
+# `import('@deepseek-ai/schemastery')` probe in src/host/index.js, whose failure
+# must be non-fatal. Everything else (static imports, requires, other modules,
+# the client bundle) must stay free of @deepseek-ai runtime references.
+node -e '
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const roots = [path.join(process.argv[1], "src"), path.join(process.argv[1], "lib")];
+  const files = [];
+  const walk = (dir) => {
+    for (const name of fs.readdirSync(dir)) {
+      const full = path.join(dir, name);
+      const stat = fs.statSync(full);
+      if (stat.isDirectory()) walk(full);
+      else if (/\.(js|jsx|mjs)$/.test(name)) files.push(full);
+    }
+  };
+  for (const root of roots) walk(root);
+  const violations = [];
+  const allowedDynamic = path.join(process.argv[1], "src", "host", "index.js");
+  for (const file of files) {
+    const text = fs.readFileSync(file, "utf8");
+    for (const match of text.matchAll(/require\s*\(\s*[\x27"](@deepseek-ai\/[^\x27"]+)[\x27"]\s*\)/g)) {
+      violations.push(`require ${match[1]} -> ${file}`);
+    }
+    for (const match of text.matchAll(/(?:^|\n)\s*(?:import|export)\s+(?:[^;\n]*?\s+from\s+)?[\x27"](@deepseek-ai\/[^\x27"]+)[\x27"]/g)) {
+      violations.push(`static import ${match[1]} -> ${file}`);
+    }
+    for (const match of text.matchAll(/(?:^|[^.\w])import\s*\(\s*[\x27"](@deepseek-ai\/[^\x27"]+)[\x27"]\s*\)/g)) {
+      const allowed = match[1] === "@deepseek-ai/schemastery" && file === allowedDynamic;
+      if (!allowed) violations.push(`dynamic import ${match[1]} -> ${file}`);
+    }
+  }
+  if (violations.length > 0) {
+    console.log(violations.join("\n"));
+    process.exit(1);
+  }
+' "$PKG_DIR" >"$LOGDIR/deepseek-runtime-refs.txt" 2>&1
+REFS_RC=$?
+if [ "$REFS_RC" -ne 0 ]; then
+  bad "unexpected @deepseek-ai runtime import found in dsh/src or dsh/lib:"
+  head -10 "$LOGDIR/deepseek-runtime-refs.txt"
 else
-  ok "no @deepseek-ai runtime reference in dsh/src or dsh/lib"
+  ok "dsh/src and dsh/lib only use the optional dynamic @deepseek-ai/schemastery probe"
+fi
+assert_contains "the optional schemastery probe is the documented dynamic import" \
+  "await import('@deepseek-ai/schemastery')" "$PKG_DIR/src/host/index.js"
+if grep -qE "peerDependencies" "$PKG_DIR/package.json" && grep -qE '"@deepseek-ai/dsh' "$PKG_DIR/package.json"; then
+  bad "dsh/package.json declares @deepseek-ai/dsh* peers"
+else
+  ok "dsh/package.json keeps @deepseek-ai/dsh* out of peerDependencies"
 fi
 
 # A comment naming dashboard/app.js as the porting reference is fine; an import

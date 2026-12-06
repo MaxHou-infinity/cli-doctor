@@ -13,10 +13,14 @@
  *
  * Errors are normalized into `CliDoctorRequestError` with a `code` the panel can
  * branch on (`cancelled`, `busy`, `http`, `network`, `malformed`, `no-fetch`,
- * `host`) and a human-readable `message` it can render directly.
+ * `host`) and a human-readable `message` it can render directly. The message is
+ * produced through the injected dictionary (CONTRACT.md §v2.17), and
+ * {@link errorMessage} re-derives it for the active locale from the machine
+ * fields the error carries (`code`, `status`, `hostCode`, `variant`, `detail`).
  *
  * @module dsh-cli-doctor/client/api
  */
+import { ZH, toTranslate } from './locale.js';
 
 /** Route that runs a read-only diagnosis. */
 export const CHECK_ENDPOINT = '/api/cli-doctor/check';
@@ -26,6 +30,8 @@ export const HEALTH_ENDPOINT = '/api/cli-doctor/health';
 export const SNAPSHOT_ENDPOINT = '/api/cli-doctor/snapshot';
 /** Route that reports the in-flight run and the cache policy. */
 export const STATUS_ENDPOINT = '/api/cli-doctor/status';
+/** Route that returns the recent run summaries (newest first; CONTRACT.md §v2.1). */
+export const HISTORY_ENDPOINT = '/api/cli-doctor/history';
 /** Route that cancels the in-flight run. */
 export const CANCEL_ENDPOINT = '/api/cli-doctor/check/cancel';
 
@@ -33,8 +39,10 @@ export const CANCEL_ENDPOINT = '/api/cli-doctor/check/cancel';
 export class CliDoctorRequestError extends Error {
   /**
    * @param message - user-facing reason.
-   * @param options - `code` (machine branch), `status` (HTTP status if any) and
-   *   `hostCode` (the Host's own `error` short code, verbatim).
+   * @param options - `code` (machine branch), `status` (HTTP status if any),
+   *   `hostCode` (the Host's own `error` short code, verbatim), `variant`
+   *   (`check` | `cancel`, for the two malformed-payload sentences) and `detail`
+   *   (the underlying transport text, for the network sentence).
    */
   constructor(message, options = {}) {
     super(message);
@@ -42,6 +50,8 @@ export class CliDoctorRequestError extends Error {
     this.code = options.code || 'error';
     this.status = typeof options.status === 'number' ? options.status : null;
     this.hostCode = typeof options.hostCode === 'string' && options.hostCode ? options.hostCode : null;
+    this.variant = typeof options.variant === 'string' && options.variant ? options.variant : null;
+    this.detail = typeof options.detail === 'string' && options.detail ? options.detail : null;
   }
 }
 
@@ -50,7 +60,7 @@ function resolveFetch(override) {
   if (typeof override === 'function') return override;
   const impl = globalThis.fetch;
   if (typeof impl !== 'function') {
-    throw new CliDoctorRequestError('当前环境不支持 fetch，无法连接诊断服务。', { code: 'no-fetch' });
+    throw new CliDoctorRequestError(ZH['error.noFetch'], { code: 'no-fetch' });
   }
   return impl;
 }
@@ -75,17 +85,20 @@ function errorText(error) {
 /**
  * Readable copy for the Host's stable short error codes (Lead-provided table,
  * CONTRACT.md §2 does not enumerate them; §v2.1 adds `cancelled`).
+ *
+ * The values are the built-in Chinese dictionary's `error.host.*` entries, so
+ * the table and the dictionary can never drift apart.
  */
 export const HOST_ERROR_TEXT = {
-  forbidden: '请求被拒绝：面板未获得本机授权，请从本机 DSH 界面重试。',
-  method: '诊断服务不接受该请求方法。',
-  'not-found': '未找到诊断服务：Host 半体可能没有加载。',
-  busy: '已有一次诊断正在进行中，请稍候再试。',
-  cancelled: '诊断已取消。',
-  timeout: '诊断超时（超过 Host 允许的最长时间仍未结束），请稍后重试。',
-  'output-too-large': '诊断输出超过安全上限，已被中止。',
-  'invalid-json': '诊断返回的内容不是合法 JSON，无法解析。',
-  'spawn-error': '无法启动诊断子进程（check.js 可能缺失或不可执行）。',
+  forbidden: ZH['error.host.forbidden'],
+  method: ZH['error.host.method'],
+  'not-found': ZH['error.host.not-found'],
+  busy: ZH['error.host.busy'],
+  cancelled: ZH['error.host.cancelled'],
+  timeout: ZH['error.host.timeout'],
+  'output-too-large': ZH['error.host.output-too-large'],
+  'invalid-json': ZH['error.host.invalid-json'],
+  'spawn-error': ZH['error.host.spawn-error'],
 };
 
 /**
@@ -97,21 +110,49 @@ export const HOST_ERROR_TEXT = {
  *
  * @param status - HTTP status (0 when unknown).
  * @param reason - the Host's `error` field, when present.
+ * @param dict - dictionary or translate function (defaults to `zh`).
  * @returns user-facing message.
  */
-export function failureMessage(status, reason) {
+export function failureMessage(status, reason, dict) {
+  const t = toTranslate(dict);
   const code = typeof reason === 'string' ? reason.trim() : '';
-  if (code && Object.prototype.hasOwnProperty.call(HOST_ERROR_TEXT, code)) return HOST_ERROR_TEXT[code];
-  if (/^exit-\d+$/.test(code)) return `诊断进程以退出码 ${code.slice('exit-'.length)} 结束。`;
-  if (/^signal-[A-Za-z0-9]+$/.test(code)) return `诊断进程被信号 ${code.slice('signal-'.length)} 终止。`;
-  if (code) return `诊断失败：${code}`;
-  if (status === 409) return HOST_ERROR_TEXT.busy;
-  if (status === 403) return HOST_ERROR_TEXT.forbidden;
-  if (status === 404) return HOST_ERROR_TEXT['not-found'];
-  if (status === 405) return HOST_ERROR_TEXT.method;
-  if (status >= 500) return '诊断服务内部错误，请查看 DSH 日志后重试。';
-  if (status > 0) return `诊断请求失败（HTTP ${status}）。`;
-  return '诊断请求失败。';
+  if (code && Object.prototype.hasOwnProperty.call(HOST_ERROR_TEXT, code)) return t(`error.host.${code}`);
+  if (/^exit-\d+$/.test(code)) return t('error.exit', { code: code.slice('exit-'.length) });
+  if (/^signal-[A-Za-z0-9]+$/.test(code)) return t('error.signal', { signal: code.slice('signal-'.length) });
+  if (code) return t('error.hostCode', { code });
+  if (status === 409) return t('error.host.busy');
+  if (status === 403) return t('error.host.forbidden');
+  if (status === 404) return t('error.host.not-found');
+  if (status === 405) return t('error.host.method');
+  if (status >= 500) return t('error.http.internal');
+  if (status > 0) return t('error.http.status', { status });
+  return t('error.http.generic');
+}
+
+/**
+ * Re-derive one normalized failure's sentence for the active locale.
+ *
+ * The panel renders this instead of the message captured when the request
+ * failed, so a language switch re-words an error that is already on screen.
+ * Anything this plugin cannot re-derive falls back to the captured message.
+ *
+ * @param error - a `CliDoctorRequestError`, a store error record, or anything.
+ * @param dict - dictionary or translate function (defaults to `zh`).
+ * @returns user-facing message, never empty.
+ */
+export function errorMessage(error, dict) {
+  const t = toTranslate(dict);
+  const record = error && typeof error === 'object' ? error : null;
+  if (!record) return String(error ?? '');
+  const code = typeof record.code === 'string' ? record.code : null;
+  const status = typeof record.status === 'number' && Number.isFinite(record.status) ? record.status : 0;
+  const hostCode = typeof record.hostCode === 'string' && record.hostCode ? record.hostCode : null;
+  if (code === 'host' || code === 'http' || hostCode) return failureMessage(status, hostCode, t);
+  if (code === 'network') return t('error.network', { detail: record.detail || record.message || '' });
+  if (code === 'no-fetch') return t('error.noFetch');
+  if (code === 'malformed') return record.variant === 'cancel' ? t('error.malformedCancel') : t('error.malformed');
+  if (typeof record.message === 'string' && record.message) return record.message;
+  return String(record);
 }
 
 /** Machine branch for a failure: `cancelled`/`busy`/`host`/`http`. */
@@ -131,7 +172,6 @@ function envelopeError(payload, status) {
     hostCode: typeof reason === 'string' ? reason : null,
   });
 }
-
 /** Finite positive number or null. */
 function finiteNumber(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -165,7 +205,10 @@ export async function checkStatus(options = {}) {
     });
   } catch (error) {
     if (error && error.name === 'AbortError') throw error;
-    throw new CliDoctorRequestError(`无法连接诊断服务：${errorText(error)}`, { code: 'network' });
+    throw new CliDoctorRequestError(ZH['error.network'].replace('{detail}', errorText(error)), {
+      code: 'network',
+      detail: errorText(error),
+    });
   }
   const payload = await readJson(response);
   const status = response && typeof response.status === 'number' ? response.status : 0;
@@ -173,7 +216,7 @@ export async function checkStatus(options = {}) {
   if (payload && payload.ok === false) throw envelopeError(payload, status);
   const report = payload ? payload.report : null;
   if (!report || typeof report !== 'object' || Array.isArray(report)) {
-    throw new CliDoctorRequestError('诊断服务返回的数据无法识别（report 缺失或不是对象）。', { code: 'malformed', status });
+    throw new CliDoctorRequestError(ZH['error.malformed'], { code: 'malformed', status, variant: 'check' });
   }
   return {
     report,
@@ -188,10 +231,15 @@ export async function checkStatus(options = {}) {
 }
 
 /**
- * Read the cached last diagnosis (`GET /snapshot?full=1`). Never throws: a panel
- * must render even when the Host half is missing.
+ * Read the cached last diagnosis. Never throws: a panel must render even when
+ * the Host half is missing.
  *
- * @param options - `signal` and `fetch` seams.
+ * `options.full` decides whether the 150 KB report body rides along
+ * (CONTRACT.md §v2.14): the panel asks for `full=1` (the default, so the panel
+ * behaviour is unchanged), while the sidebar badge probes the summary only —
+ * plain `GET /snapshot`, no `full=1`.
+ *
+ * @param options - `full` (default `true`), `signal` and `fetch` seams.
  * @returns `{snapshot, busy, cache, degradedRun}` or null when unavailable. The
  *   snapshot body (including `summary.degraded`/`summary.degradedCount`) is
  *   returned untouched, and `degradedRun` mirrors CONTRACT.md §v2.9.
@@ -203,8 +251,10 @@ export async function fetchSnapshot(options = {}) {
   } catch {
     return null;
   }
+  const full = !(options && options.full === false);
+  const url = full ? `${SNAPSHOT_ENDPOINT}?full=1` : SNAPSHOT_ENDPOINT;
   try {
-    const response = await send(`${SNAPSHOT_ENDPOINT}?full=1`, {
+    const response = await send(url, {
       method: 'GET',
       headers: { Accept: 'application/json' },
       signal: options.signal,
@@ -274,6 +324,40 @@ export async function fetchStatus(options = {}) {
 }
 
 /**
+ * Read the recent run summaries (`GET /history?limit=N`, CONTRACT.md §v2.1).
+ * Never throws: the history diff is optional and must not block the panel.
+ *
+ * @param options - `limit` (defaults to 2), `signal` and `fetch` seams.
+ * @returns `{entries}` (newest first) or null when unavailable.
+ */
+export async function fetchHistory(options = {}) {
+  let send;
+  try {
+    send = resolveFetch(options.fetch);
+  } catch {
+    return null;
+  }
+  try {
+    const requested = finiteNumber(options.limit);
+    const limit = requested === null ? 2 : Math.max(1, Math.min(100, Math.floor(requested)));
+    const response = await send(`${HISTORY_ENDPOINT}?limit=${limit}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: options.signal,
+    });
+    if (response && response.ok === false) return null;
+    const payload = await readJson(response);
+    if (!payload || payload.ok === false) return null;
+    const entries = Array.isArray(payload.entries)
+      ? payload.entries.filter((entry) => entry && typeof entry === 'object' && !Array.isArray(entry))
+      : [];
+    return { entries };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Cancel the in-flight run (`POST /check/cancel`, CONTRACT.md §v2.1). A Host
  * without the route (older version) fails with a normalized `not-found` error;
  * the store reports that instead of pretending the run stopped.
@@ -293,14 +377,17 @@ export async function cancelCheck(options = {}) {
     });
   } catch (error) {
     if (error && error.name === 'AbortError') throw error;
-    throw new CliDoctorRequestError(`无法连接诊断服务：${errorText(error)}`, { code: 'network' });
+    throw new CliDoctorRequestError(ZH['error.network'].replace('{detail}', errorText(error)), {
+      code: 'network',
+      detail: errorText(error),
+    });
   }
   const payload = await readJson(response);
   const status = response && typeof response.status === 'number' ? response.status : 0;
   if (response && response.ok === false) throw envelopeError(payload, status);
   if (payload && payload.ok === false) throw envelopeError(payload, status);
   if (!payload) {
-    throw new CliDoctorRequestError('取消请求返回的数据无法识别。', { code: 'malformed', status });
+    throw new CliDoctorRequestError(ZH['error.malformedCancel'], { code: 'malformed', status, variant: 'cancel' });
   }
   return { cancelled: payload.cancelled === true };
 }

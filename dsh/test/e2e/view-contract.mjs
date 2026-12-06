@@ -27,6 +27,8 @@ const VIEW_PATH = path.resolve(HERE, '..', '..', 'src', 'client', 'view.js')
 const view = await import(pathToFileURL(VIEW_PATH).href)
 const reportModule = await import(pathToFileURL(path.resolve(HERE, '..', '..', 'src', 'client', 'report.js')).href)
 const clipboardModule = await import(pathToFileURL(path.resolve(HERE, '..', '..', 'src', 'client', 'clipboard.js')).href)
+const clientLocale = await import(pathToFileURL(path.resolve(HERE, '..', '..', 'src', 'client', 'locale.js')).href)
+const clientApi = await import(pathToFileURL(path.resolve(HERE, '..', '..', 'src', 'client', 'api.js')).href)
 const { buildMarkdownReport, buildJsonReport } = reportModule
 const { copyText, COPY_FEEDBACK_MS, CLIPBOARD_UNAVAILABLE_TEXT, CLIPBOARD_FAILED_TEXT } = clipboardModule
 
@@ -621,6 +623,163 @@ for (const forbidden of ['请运行', '请执行', '建议执行', '立即执行
 }
 const nestedDegraded = buildMarkdownReport({ ...EXPORT_REPORT_NO_DEGRADED, degraded: [DEGRADED_LIST[0]] }, {})
 eq('markdown accepts report-level degraded too', true, nestedDegraded.includes('### 降级项（1）'))
+
+
+/* ------------------- v2.15 toolbar + v2.17 locale pure helpers --------------- */
+
+process.stdout.write('\n---- v2.15 toolbar helpers (search/sort/filter/diff) ----\n')
+const SEARCH_TOOLS = [
+  {
+    name: 'ripgrep', current: '14.0.0', latest: '14.1.1', outdated: true,
+    upgrade_cmd: 'brew upgrade ripgrep', note: 'fast grep',
+    impact: { checked: true, scope: 'Homebrew 依赖', dependents: [], indirect: [], conflicts: [], uncertain: [] },
+  },
+  { name: 'pip', current: '24.0', latest: null, outdated: null },
+  {
+    name: 'blocked-tool', current: '1.0.0', latest: '2.0.0', outdated: true,
+    upgrade_cmd: 'brew upgrade blocked-tool',
+    impact: { checked: true, scope: 'proj', dependents: [], indirect: [], conflicts: [{ name: 'x', requirement: '<2' }], uncertain: [] },
+  },
+  { name: 'aaa-steady', current: '2.0.0', latest: '2.0.0', outdated: false },
+]
+eq('search: empty query matches everything', true, SEARCH_TOOLS.every((tool) => view.toolMatchesSearch(tool, '')))
+eq('search: bare whitespace matches everything', true, view.toolMatchesSearch(SEARCH_TOOLS[0], '   '))
+eq('search: name is case-insensitive', true, view.toolMatchesSearch(SEARCH_TOOLS[0], 'RIPGREP'))
+eq('search: current version matches', true, view.toolMatchesSearch(SEARCH_TOOLS[0], '14.0'))
+eq('search: latest version matches', true, view.toolMatchesSearch(SEARCH_TOOLS[0], '14.1'))
+eq('search: upgrade command matches', true, view.toolMatchesSearch(SEARCH_TOOLS[0], 'brew upgrade'))
+eq('search: note matches', true, view.toolMatchesSearch(SEARCH_TOOLS[0], 'grep'))
+eq('search: impact scope matches', true, view.toolMatchesSearch(SEARCH_TOOLS[0], 'homebrew'))
+eq('search: no match is false', false, view.toolMatchesSearch(SEARCH_TOOLS[0], 'zzz-not-there'))
+eq('search: junk tool is tolerated', false, view.toolMatchesSearch(null, 'x'))
+
+eq('severity rank: blocked is most urgent', 0, view.toolSeverityRank(SEARCH_TOOLS[2]))
+eq('severity rank: recommended tool', 2, view.toolSeverityRank(SEARCH_TOOLS[0]))
+eq('severity rank: unknown target', 3, view.toolSeverityRank(SEARCH_TOOLS[1]))
+eq('severity rank: steady last', 4, view.toolSeverityRank(SEARCH_TOOLS[3]))
+const byName = view.sortToolItems(SEARCH_TOOLS, view.SORT_NAME)
+eq('name sort orders alphabetically', 'aaa-steady,blocked-tool,pip,ripgrep', byName.map((tool) => tool.name).join(','))
+const bySeverity = view.sortToolItems(SEARCH_TOOLS, view.SORT_SEVERITY)
+eq('severity sort puts the blocked tool first', 'blocked-tool', bySeverity[0].name)
+eq('sort is stable and does not mutate the input', 'ripgrep', SEARCH_TOOLS[0].name)
+eq('actionable: steady tool is not actionable', false, view.isActionableTool(SEARCH_TOOLS[3]))
+eq('actionable: blocked tool is actionable', true, view.isActionableTool(SEARCH_TOOLS[2]))
+eq('filter: search narrows the tool layer', 'pip',
+  view.filterToolItems(SEARCH_TOOLS, { searchQuery: 'pip' }).map((tool) => tool.name).join(','))
+eq('filter: only-actionable drops steady tools', 3, view.filterToolItems(SEARCH_TOOLS, { onlyActionable: true }).length)
+eq('filter: status multi-select applies', 'ripgrep,blocked-tool',
+  view.filterToolItems(SEARCH_TOOLS, { statuses: ['updateCount'] }).map((tool) => tool.name).join(','))
+eq('filter: summary-card bucket applies', 'blocked-tool',
+  view.filterToolItems(SEARCH_TOOLS, { summaryFilter: 'reviewCount' }).map((tool) => tool.name ?? '').join(','))
+eq('filter: conditions are ANDed', 0, view.filterToolItems(SEARCH_TOOLS, { searchQuery: 'aaa-steady', onlyActionable: true }).length)
+const DEP_SEARCH = [
+  { name: 'openssl@3', current: '3.0.0', latest: '3.1.0' },
+  { name: 'ca-certificates', current: '2024-01', latest: '2024-02' },
+]
+eq('dependency search matches name', 1, view.filterDepItems(DEP_SEARCH, { searchQuery: 'openssl' }).length)
+eq('dependency search matches version', 1, view.filterDepItems(DEP_SEARCH, { searchQuery: '2024-02' }).length)
+eq('dependency search with empty query keeps both', 2, view.filterDepItems(DEP_SEARCH, { searchQuery: '' }).length)
+
+const HISTORY_PAIR = [
+  { checkedAt: '2026-12-06T02:00:00.000Z', summary: { updateCount: 4, conflictCount: 1 } },
+  { checkedAt: '2026-12-06T00:00:00.000Z', summary: { updateCount: 2, conflictCount: 0 } },
+]
+const diffPair = view.historyDiff(HISTORY_PAIR, HISTORY_PAIR[0].checkedAt)
+eq('history diff: new updates', 2, diffPair?.newUpdates)
+eq('history diff: resolved updates', 0, diffPair?.resolvedUpdates)
+eq('history diff: new conflicts', 1, diffPair?.newConflicts)
+eq('history diff: previous checkedAt', HISTORY_PAIR[1].checkedAt, diffPair?.previousCheckedAt)
+eq('history diff: changed flag', true, diffPair?.changed)
+eq('history diff: no previous record is null', null, view.historyDiff([HISTORY_PAIR[0]], HISTORY_PAIR[0].checkedAt))
+eq('history diff: empty history is null', null, view.historyDiff([], null))
+const reversed = view.historyDiff([
+  { checkedAt: 'b', summary: { updateCount: 1, conflictCount: 0 } },
+  { checkedAt: 'a', summary: { updateCount: 3, conflictCount: 2 } },
+], 'b')
+eq('history diff: resolved updates counted from the newer side', 2, reversed?.resolvedUpdates)
+eq('history diff: resolved conflicts counted too', 2, reversed?.resolvedConflicts)
+
+process.stdout.write('\n---- v2.17 locale dictionaries + English output ----\n')
+const ZH = clientLocale.ZH
+const EN = clientLocale.EN
+const zhKeys = Object.keys(ZH).sort()
+const enKeys = Object.keys(EN).sort()
+eq('locale: dictionaries cover the whole UI', true, zhKeys.length >= 300, String(zhKeys.length))
+eq('locale: en translates exactly the zh keys', JSON.stringify(zhKeys), JSON.stringify(enKeys))
+eq('locale: no blank zh value', 0, zhKeys.filter((key) => typeof ZH[key] !== 'string' || ZH[key].trim() === '').length)
+eq('locale: no blank en value', 0, enKeys.filter((key) => typeof EN[key] !== 'string' || EN[key].trim() === '').length)
+eq('locale: namespace is cliDoctor', 'cliDoctor', clientLocale.LOCALE_NAMESPACE)
+eq('locale: two baseline locales', 'zh,en', clientLocale.LOCALE_IDS.join(','))
+const tEn = clientLocale.createTranslate(EN)
+eq('locale: en translate interpolates', '3 updates available', tEn('overlay.count', { count: 3 }))
+eq('locale: unknown key shows the key', 'totally.unknown', tEn('totally.unknown'))
+const partial = clientLocale.createTranslate({ 'summary.updateCount': 'Updates' })
+eq('locale: a missing en key falls back to zh', ZH['summary.toolCount'], partial('summary.toolCount'))
+eq('locale: toTranslate(null) is the built-in zh translator', clientLocale.zhTranslate, clientLocale.toTranslate(null))
+
+eq('en view: status label', 'Update available', view.statusFor({ outdated: true, latest: '2.0.0' }, TOOL, EN)[0])
+eq('en view: recommendation label', 'Recommended', view.recommendationFor(SEARCH_TOOLS[0], TOOL, EN)[0])
+eq('en view: manager title', 'npm global', view.managerTitle('npm_global', EN))
+eq('en view: kind label', 'Dependency', view.kindLabel(DEP, EN))
+eq('en view: summary label', 'Updates available', view.summaryLabel('updateCount', EN))
+eq('en view: dependency risk label', 'Dependency conflicts', view.depRiskLabel('conflictCount', EN))
+eq('en view: mode label', 'Fast', view.modeLabel('fast', EN))
+eq('en view: fast caveat', true, /not an upgrade conclusion/.test(view.modeCaveat('fast', EN)))
+eq('en view: full mode has no caveat', null, view.modeCaveat('full', EN))
+eq('en view: degraded reason label', 'Latest versions not checked online', view.degradedReasonLabel('latest-unchecked', EN))
+eq('en view: degraded manager label', 'Unknown ecosystem', view.degradedManagerLabel('unknown', EN))
+const nowMs = Date.parse('2026-12-06T12:00:00.000Z')
+eq('en view: relative time', '5 min ago', view.relativeTime('2026-12-06T11:55:00.000Z', nowMs, EN))
+eq('en view: duration', '12.3 s', view.formatDuration(12345, EN))
+eq('en view: scope fallback', 'Not stated', view.formatScope({}, EN))
+
+const enMarkdown = buildMarkdownReport(EXPORT_REPORT, {
+  pluginVersion: '0.4.0',
+  checkedAt: '2026-12-06T00:01:00.000Z',
+  mode: 'full',
+  elapsedMs: 1234,
+  now: Date.parse('2026-12-06T00:02:00.000Z'),
+  dict: EN,
+})
+truthy('en markdown: English title', enMarkdown.startsWith('# CLI Doctor diagnosis report'), enMarkdown.slice(0, 80))
+truthy('en markdown: plugin version line', enMarkdown.includes('Plugin version: 0.4.0'))
+truthy('en markdown: English read-only policy', enMarkdown.includes('## Read-only policy') && enMarkdown.includes('never runs'))
+truthy('en markdown: no Chinese section leaked', !enMarkdown.includes('## 基本信息') && !enMarkdown.includes('## 只读说明'))
+eq('en markdown: no execution induction', false, /请运行|请执行|立即升级|交给 ?Agent/.test(enMarkdown))
+
+const COMMAND_FIXTURE = {
+  managers: {
+    homebrew: {
+      tools: [
+        {
+          name: 'alpha-rec', current: '1.0.0', latest: '1.1.0', outdated: true,
+          upgrade_cmd: 'brew upgrade alpha-rec',
+          impact: { checked: true, scope: 'Homebrew', dependents: [], indirect: [], conflicts: [], uncertain: [] },
+        },
+        {
+          name: 'beta-blocked', current: '1.0.0', latest: '2.0.0', outdated: true,
+          upgrade_cmd: 'brew upgrade beta-blocked',
+          impact: { checked: true, scope: 'Homebrew', dependents: [], indirect: [], conflicts: [{ name: 'x', requirement: '<2' }], uncertain: [] },
+        },
+      ],
+      deps: [],
+    },
+  },
+}
+eq('batch commands: only recommended, with a source comment', '# Homebrew · alpha-rec（升级建议 · 建议更新；本插件不执行，仅供人工核对）\nbrew upgrade alpha-rec',
+  reportModule.buildRecommendedCommands(COMMAND_FIXTURE))
+eq('batch commands: en dictionary keeps the recommended-only rule', '# Homebrew · alpha-rec (upgrade advice · Recommended; this plugin never runs it, for human review only)\nbrew upgrade alpha-rec',
+  reportModule.buildRecommendedCommands(COMMAND_FIXTURE, EN))
+
+eq('api: en timeout failure copy',
+  'The diagnosis timed out (it exceeded the longest time the Host allows); try again later.',
+  clientApi.failureMessage(500, 'timeout', EN))
+eq('api: zh timeout failure copy',
+  '诊断超时（超过 Host 允许的最长时间仍未结束），请稍后重试。',
+  clientApi.failureMessage(500, 'timeout', ZH))
+eq('api: en forbidden copy follows the dictionary',
+  EN['error.host.forbidden'], clientApi.failureMessage(403, 'forbidden', EN))
+truthy('api: en and zh failure copy differ', clientApi.failureMessage(500, 'timeout', EN) !== clientApi.failureMessage(500, 'timeout', ZH))
 
 /* -------------------------------------------------------------- summary --- */
 

@@ -22,14 +22,12 @@ import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import * as api from '../src/client/api.js';
 import * as clientClipboard from '../src/client/clipboard.js';
+import * as clientLocale from '../src/client/locale.js';
 import * as clientReport from '../src/client/report.js';
 import * as clientStore from '../src/client/store.js';
 import * as view from '../src/client/view.js';
 
 const require_ = createRequire(import.meta.url);
-const React = require_('react');
-const jsxRuntime = require_('react/jsx-runtime');
-const { createRoot } = require_('react-dom/client');
 
 const CODE = await readFile(new URL('../lib/client.js', import.meta.url), 'utf8');
 const MANIFEST = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
@@ -56,6 +54,12 @@ for (const key of [
   }
 }
 
+// React DOM must be required *after* the DOM globals exist: its canUseDOM
+// detection otherwise falls back to the legacy IE focus path, which makes
+// jsdom throw on `activeElement.attachEvent` when an input gets focused.
+const React = require_('react');
+const jsxRuntime = require_('react/jsx-runtime');
+const { createRoot } = require_('react-dom/client');
 const act = React.act;
 
 /* --------------------------------------------------------- bundle loading -- */
@@ -166,9 +170,20 @@ function summaryButton(container, label) {
   return button;
 }
 
-/** Tool names rendered as cards (dependency cards only exist without a filter). */
+/** Tool names rendered as cards/rows (includes the dependency layer). */
 function toolCardNames(container) {
   return [...container.querySelectorAll('article h4')].map((element) => element.textContent);
+}
+
+/** Tool-layer names only (compact rows carry a kind attribute; standard cards do not). */
+function toolOnlyNames(container) {
+  return [...container.querySelectorAll('article')]
+    .filter((article) => article.getAttribute('data-dsh-cli-doctor-row') === '工具')
+    .map((article) => {
+      const heading = article.querySelector('h4');
+      return heading ? heading.textContent : '';
+    })
+    .filter(Boolean);
 }
 
 /** A report with one tool per summary bucket, plus one conflicting dependency. */
@@ -505,30 +520,36 @@ test('apply: registers the sidebar row and the main panel, both disposable', () 
   const { ctx, injectCalls, registerCalls, effects } = createFakeCtx();
   const dispose = bundle.moduleExports.apply(ctx);
 
-  assert.deepEqual(injectCalls.map((call) => call.key), ['sidebar.panellist', 'main']);
-  assert.equal(registerCalls.length, 2);
+  // The sidebar/main seats are this panel's core registrations. Later shell
+  // features (e.g. the shell.overlay completion notice) add further seats, so
+  // only the two contract seats are pinned by name.
+  assert.deepEqual(injectCalls.slice(0, 2).map((call) => call.key), ['sidebar.panellist', 'main']);
+  const byName = (name) => registerCalls.find((call) => call.options && call.options.name === name);
+  const sidebar = byName('sidebar.panellist');
+  const main = byName('main');
+  assert.ok(sidebar, 'the sidebar row must be registered');
+  assert.ok(main, 'the main panel must be registered');
 
-  assert.deepEqual(registerCalls[0].options, {
+  assert.deepEqual(sidebar.options, {
     name: 'sidebar.panellist',
     id: 'cli-doctor',
     order: 30,
     label: 'CLI Doctor',
   });
-  assert.equal(typeof registerCalls[0].component, 'function');
+  assert.equal(typeof sidebar.component, 'function');
 
-  assert.deepEqual(registerCalls[1].options, { name: 'main', key: 'cli-doctor' });
-  assert.equal(typeof registerCalls[1].component, 'function');
+  assert.deepEqual(main.options, { name: 'main', key: 'cli-doctor' });
+  assert.equal(typeof main.component, 'function');
 
-  assert.deepEqual(effects.map((effect) => effect.label), ['cli-doctor: slots']);
+  assert.ok(effects.some((effect) => effect.label === 'cli-doctor: slots'), 'the slot effect must be bound');
 
   assert.equal(typeof dispose, 'function');
   dispose();
-  assert.equal(registerCalls[0].disposed, true, 'sidebar row registration must be disposable');
-  assert.equal(registerCalls[1].disposed, true, 'main panel registration must be disposable');
-  assert.equal(injectCalls[0].disposed, true, 'slots.inject disposer must run');
-  assert.equal(injectCalls[1].disposed, true, 'slots.inject disposer must run');
+  assert.equal(sidebar.disposed, true, 'sidebar row registration must be disposable');
+  assert.equal(main.disposed, true, 'main panel registration must be disposable');
+  for (const call of injectCalls) assert.equal(call.disposed, true, 'every slots.inject disposer must run');
   dispose();
-  assert.equal(registerCalls[0].disposed, true, 'disposal must be idempotent');
+  assert.equal(sidebar.disposed, true, 'disposal must be idempotent');
 });
 
 test('apply: also releases the seats on a runtime without ctx.effect', () => {
@@ -536,8 +557,7 @@ test('apply: also releases the seats on a runtime without ctx.effect', () => {
   const dispose = bundle.moduleExports.apply(ctx);
   assert.equal(typeof dispose, 'function');
   dispose();
-  assert.equal(registerCalls[0].disposed, true);
-  assert.equal(registerCalls[1].disposed, true);
+  for (const call of registerCalls) assert.equal(call.disposed, true);
 });
 
 test('apply: a host without a slot service degrades instead of throwing', () => {
@@ -770,23 +790,30 @@ test('panel: clicking the button runs a full, forced check and renders the repor
     // Ecosystem blocks: fixed order, empty managers skipped, both layers shown.
     const titles = [...panel.container.querySelectorAll('h3')].map((element) => element.textContent);
     assert.deepEqual(titles, ['Homebrew', 'npm 全局', 'Rust / Bun / uv', '独立更新工具']);
-    assert.ok(!text.includes('Python / pip'), 'a manager with no items is skipped');
+    assert.equal([...panel.container.querySelectorAll('h3')].some((element) => element.textContent === 'Python / pip'), false, 'a manager with no items is skipped');
 
-    // Tool and dependency layers, names, versions, commands and status labels.
+    // Compact rows are the default (v2.15): identity, versions, status and the
+    // recommendation label are visible without expanding the row.
     assert.ok(text.includes('工具类'));
     assert.ok(text.includes('依赖包类 · 查看 1 个依赖'));
     assert.ok(text.includes('ripgrep'));
     assert.ok(text.includes('14.1.0') && text.includes('14.2.0'));
-    assert.ok(text.includes('brew upgrade ripgrep'));
-    assert.ok(text.includes('openssl@3'));
-
-    // Dashboard status/recommendation semantics survived the port.
     assert.ok(text.includes('版本线异常'), 'candidate below current is an anomaly');
     assert.ok(text.includes('目标待核验'), 'missing latest is unknown');
     assert.ok(text.includes('影响待核验'), 'unchecked impact is a review');
-    assert.ok(text.includes('升级建议 · 建议更新'));
-    assert.ok(text.includes('与目标版本冲突') === false, 'no conflict was reported');
-    assert.ok(text.includes('间接依赖'));
+    assert.ok(text.includes('建议更新'), 'the compact row shows the recommendation label');
+
+    // Switching to the standard density renders the full v1 §3.4 cards.
+    await act(async () => {
+      buttonByText(panel.container, '标准').click();
+    });
+    await flush();
+    const standardText = panel.container.textContent;
+    assert.ok(standardText.includes('brew upgrade ripgrep'));
+    assert.ok(standardText.includes('openssl@3'));
+    assert.ok(standardText.includes('升级建议 · 建议更新'));
+    assert.equal(standardText.includes('与目标版本冲突'), false, 'no conflict was reported');
+    assert.ok(standardText.includes('间接依赖'));
 
     // The five dashboard counters, computed over tools only.
     for (const [label, expected] of [
@@ -2939,4 +2966,1241 @@ test('report.buildMarkdownReport: includes the Host degraded paragraph', () => {
 
   // JSON export stays untouched by the degraded metadata.
   assert.deepEqual(JSON.parse(clientReport.buildJsonReport(degradedReport())), degradedReport());
+});
+
+/* ------------------------------------------------ panel toolbar (v2.15) -- */
+
+/** Set a controlled input's value the way React's onChange expects. */
+function setInputValue(input, value) {
+  const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
+  act(() => {
+    setter.call(input, value);
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    input.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  });
+}
+
+/** Change a controlled select's value. */
+function setSelectValue(select, value) {
+  const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value').set;
+  act(() => {
+    setter.call(select, value);
+    select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  });
+}
+
+/** The toolbar search box. */
+function searchBox(container) {
+  const input = container.querySelector('[data-dsh-cli-doctor-search]');
+  assert.ok(input, 'toolbar search box not found');
+  return input;
+}
+
+/** Wait for the 150 ms search debounce to commit. */
+async function waitForDebounce() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 180));
+  });
+  await flush();
+}
+
+/** A `/history` payload (newest first). */
+function historyPayload(entries) {
+  return { ok: true, entries };
+}
+
+/** Route table with an optional /history answer. */
+function hostWithHistory(report, entries, { checkedAt } = {}) {
+  return (url) => {
+    if (url.includes('/health')) return jsonResponse(healthPayload());
+    if (url.includes('/snapshot')) return jsonResponse(snapshotPayload(report, { autoCheck: false, checkedAt }));
+    if (url.includes('/history')) return jsonResponse(historyPayload(entries));
+    if (url.includes('/check')) return jsonResponse(checkPayload(report));
+    throw new Error(`unexpected request: ${url}`);
+  };
+}
+
+test('view.toolMatchesSearch: matches the documented fields case-insensitively', () => {
+  const tool = {
+    name: 'RipGrep', current: '14.1.0', latest: '14.2.0', upgrade_cmd: 'brew upgrade ripgrep', note: '快速搜索工具',
+    impact: { checked: true, scope: 'Homebrew 已装依赖' },
+  };
+  assert.equal(view.toolMatchesSearch(tool, 'ripgrep'), true);
+  assert.equal(view.toolMatchesSearch(tool, '14.2'), true);
+  assert.equal(view.toolMatchesSearch(tool, 'BREW UPGRADE'), true);
+  assert.equal(view.toolMatchesSearch(tool, '快速'), true);
+  assert.equal(view.toolMatchesSearch(tool, 'homebrew'), true, 'impact.scope is searchable');
+  assert.equal(view.toolMatchesSearch(tool, 'no-such-value'), false);
+  assert.equal(view.toolMatchesSearch(tool, ''), true);
+  assert.equal(view.toolMatchesSearch(tool, '   '), true);
+  assert.equal(view.toolMatchesSearch(null, 'x'), false);
+});
+
+test('view.sortToolItems: severity and name orders', () => {
+  const tools = [
+    { name: 'z-steady', outdated: false, latest: '1.0.0', impact: { checked: true } },
+    { name: 'a-review', outdated: true, latest: '2.0.0', impact: { checked: true, uncertain: [{ name: 'u' }] } },
+    { name: 'm-recommended', outdated: true, latest: '2.0.0', impact: { checked: true, dependents: [], conflicts: [], uncertain: [], indirect: [] } },
+    { name: 'b-blocked', current: '2.0.0', latest: '1.0.0', outdated: true },
+  ];
+  assert.deepEqual(view.sortToolItems(tools, 'severity').map((tool) => tool.name), ['b-blocked', 'a-review', 'm-recommended', 'z-steady']);
+  assert.deepEqual(view.sortToolItems(tools, 'name').map((tool) => tool.name), ['a-review', 'b-blocked', 'm-recommended', 'z-steady']);
+  assert.equal(tools[0].name, 'z-steady', 'sorting must not mutate the input');
+});
+
+test('view.filterToolItems: composes the summary bucket, statuses, actionable and search', () => {
+  const tools = Object.values(filterReport().managers).flatMap((manager) => manager.tools);
+  assert.equal(view.filterToolItems(tools, {}).length, 6);
+  assert.equal(view.filterToolItems(tools, { summaryFilter: 'updateCount' }).length, 3);
+  assert.equal(view.filterToolItems(tools, { statuses: ['recommendedCount'] }).length, 2);
+  assert.equal(view.filterToolItems(tools, { statuses: ['recommendedCount', 'reviewCount'] }).length, 4, 'statuses OR together');
+  assert.equal(view.filterToolItems(tools, { onlyActionable: true }).length, 5, 'the steady tool is not actionable');
+  assert.equal(view.filterToolItems(tools, { searchQuery: 'npm-recommended' }).length, 1);
+  assert.equal(view.filterToolItems(tools, { summaryFilter: 'updateCount', statuses: ['recommendedCount'] }).length, 2);
+  assert.equal(view.filterToolItems(tools, { searchQuery: 'no-match' }).length, 0);
+});
+
+test('view.filterDepItems: search applies to dependency rows too', () => {
+  const deps = filterReport().managers.homebrew.deps;
+  assert.equal(view.filterDepItems(deps, {}).length, 1);
+  assert.equal(view.filterDepItems(deps, { searchQuery: 'dep-conflict' }).length, 1);
+  assert.equal(view.filterDepItems(deps, { searchQuery: 'nope' }).length, 0);
+});
+
+test('view.historyDiff: three deltas, fallback by checkedAt and no-previous hiding', () => {
+  const entries = [
+    { checkedAt: 'c', summary: { updateCount: 5, conflictCount: 3, uncertainCount: 2 } },
+    { checkedAt: 'b', summary: { updateCount: 2, conflictCount: 1, uncertainCount: 2 } },
+    { checkedAt: 'a', summary: { updateCount: 4, conflictCount: 0, uncertainCount: 0 } },
+  ];
+  assert.equal(view.historyDiff([], 'c'), null);
+  assert.equal(view.historyDiff([entries[0]], 'c'), null);
+  const newest = view.historyDiff(entries, null);
+  assert.deepEqual(
+    { newUpdates: newest.newUpdates, resolvedUpdates: newest.resolvedUpdates, newConflicts: newest.newConflicts },
+    { newUpdates: 3, resolvedUpdates: 0, newConflicts: 2 },
+  );
+  assert.equal(newest.changed, true);
+  const older = view.historyDiff(entries, 'b');
+  assert.equal(older.previousCheckedAt, 'a');
+  assert.equal(older.resolvedUpdates, 2);
+  assert.equal(older.newConflicts, 1);
+  const same = view.historyDiff([
+    { checkedAt: 'x', summary: { updateCount: 2 } },
+    { checkedAt: 'w', summary: { updateCount: 2 } },
+  ], 'x');
+  assert.equal(same.changed, false);
+});
+
+test('report.buildRecommendedCommands: only recommended entries with source comments', () => {
+  const report = {
+    managers: {
+      homebrew: {
+        tools: [
+          {
+            name: 'yes-please', current: '1.0.0', latest: '1.1.0', outdated: true, upgrade_cmd: 'brew upgrade yes-please',
+            impact: { checked: true, scope: 'x', dependents: [], conflicts: [], uncertain: [], indirect: [] },
+          },
+          {
+            name: 'needs-review', current: '1.0.0', latest: '1.1.0', outdated: true, upgrade_cmd: 'brew upgrade needs-review',
+            impact: { checked: true, scope: 'x', dependents: [], conflicts: [], uncertain: [{ name: 'u' }], indirect: [] },
+          },
+          {
+            name: 'blocked-one', current: '2.0.0', latest: '1.0.0', outdated: true, upgrade_cmd: 'brew upgrade blocked-one',
+          },
+          { name: 'no-command', current: '1.0.0', latest: '1.1.0', outdated: true },
+        ],
+        deps: [],
+      },
+    },
+  };
+  const text = clientReport.buildRecommendedCommands(report);
+  assert.ok(text.includes('# Homebrew · yes-please（升级建议 · 建议更新；本插件不执行，仅供人工核对）'));
+  assert.ok(text.includes('brew upgrade yes-please'));
+  assert.equal(text.includes('needs-review'), false);
+  assert.equal(text.includes('blocked-one'), false);
+  assert.equal(text.includes('no-command'), false);
+  assert.equal(clientReport.buildRecommendedCommands({ managers: {} }), '');
+});
+
+test('api.fetchHistory: parses entries, caps the limit and never throws', async () => {
+  const seen = [];
+  const result = await api.fetchHistory({
+    limit: 2,
+    fetch: async (url) => {
+      seen.push(url);
+      return jsonResponse({ ok: true, entries: [{ checkedAt: 'b' }, { checkedAt: 'a' }, null, 'nope'] });
+    },
+  });
+  assert.equal(seen[0], '/api/cli-doctor/history?limit=2');
+  assert.deepEqual(result.entries.map((entry) => entry.checkedAt), ['b', 'a']);
+  const badLimit = await api.fetchHistory({
+    limit: 500,
+    fetch: async (url) => {
+      seen.push(url);
+      return jsonResponse({ ok: true, entries: [] });
+    },
+  });
+  assert.equal(seen[1], '/api/cli-doctor/history?limit=100');
+  assert.deepEqual(badLimit.entries, []);
+  assert.equal(await api.fetchHistory({ fetch: async () => jsonResponse({ ok: false }, 500) }), null);
+  assert.equal(await api.fetchHistory({ fetch: async () => { throw new Error('down'); } }), null);
+});
+
+test('panel: the toolbar exposes search, ecosystem/status chips, sort, density, batch copy and fast entry', async () => {
+  const panel = await mountPanel(snapshotRoute(filterReport()));
+  try {
+    await settle();
+    const toolbar = panel.container.querySelector('[data-dsh-cli-doctor-toolbar]');
+    assert.ok(toolbar, 'the toolbar must render under the summary area');
+    assert.ok(searchBox(panel.container));
+    for (const label of ['只看可行动', '依赖层', '紧凑', '标准', '复制全部建议命令', '快速检查（不联网比对版本）']) {
+      assert.ok(buttonByText(panel.container, label), `toolbar must offer "${label}"`);
+    }
+    assert.ok(toolbar.textContent.includes('生态'));
+    assert.ok(toolbar.textContent.includes('状态'));
+    assert.ok(toolbar.textContent.includes('Homebrew'));
+    assert.ok(toolbar.textContent.includes('Python / pip'));
+    assert.ok(toolbar.textContent.includes('建议更新'));
+    const compact = buttonByText(panel.container, '紧凑');
+    assert.equal(compact.getAttribute('aria-pressed'), 'true', 'compact rows are the default');
+    assert.ok(panel.container.querySelectorAll('[data-dsh-cli-doctor-row]').length > 0);
+    assert.ok(panel.container.querySelector('[data-dsh-cli-doctor-row="工具"]'));
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('panel: the debounced search narrows rows, supports 0-result clearing, and Esc clears', async () => {
+  const panel = await mountPanel(snapshotRoute(filterReport()));
+  try {
+    await settle();
+    const input = searchBox(panel.container);
+    await act(async () => {
+      dom.window.document.body.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: '/', bubbles: true }));
+    });
+    setInputValue(input, 'up-review');
+    await flush();
+
+    assert.equal(toolCardNames(panel.container).includes('up-steady'), true, 'no filtering before the 150 ms debounce');
+    await waitForDebounce();
+
+    assert.deepEqual(toolCardNames(panel.container), ['up-review']);
+
+    setInputValue(input, 'no-such-tool');
+    await waitForDebounce();
+    assert.equal(toolCardNames(panel.container).length, 0);
+    assert.match(panel.container.textContent, /没有匹配「no-such-tool」的工具/);
+    assert.ok(buttonByText(panel.container, '清除筛选'), '0 results must offer a clear entry');
+
+    await act(async () => {
+      buttonByText(panel.container, '清除筛选').click();
+    });
+    await flush();
+    assert.equal(toolCardNames(panel.container).length, 7, '6 tools + the dependency row');
+    assert.equal(searchBox(panel.container).value, '');
+
+    // Esc clears whatever is in the (committed) search box.
+    setInputValue(searchBox(panel.container), 'up-blocked');
+    await waitForDebounce();
+    assert.deepEqual(toolCardNames(panel.container), ['up-blocked']);
+    await act(async () => {
+      dom.window.document.body.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await flush();
+    assert.equal(searchBox(panel.container).value, '');
+    assert.equal(toolCardNames(panel.container).length, 7);
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('panel: “/” focuses the search box', async () => {
+  const panel = await mountPanel(snapshotRoute(filterReport()));
+  try {
+    await settle();
+    const input = searchBox(panel.container);
+    assert.notEqual(dom.window.document.activeElement, input);
+    await act(async () => {
+      dom.window.document.body.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: '/', bubbles: true }));
+    });
+    assert.equal(dom.window.document.activeElement, input, 'the slash shortcut focuses the search box');
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('panel: ecosystem chips filter the blocks and can be combined', async () => {
+  const panel = await mountPanel(snapshotRoute(filterReport()));
+  try {
+    await settle();
+    const homebrewChip = [...panel.container.querySelectorAll('[data-dsh-cli-doctor-toolbar] button')].find((button) => button.textContent === 'Homebrew');
+    assert.ok(homebrewChip);
+    await act(async () => {
+      homebrewChip.click();
+    });
+    await flush();
+    assert.deepEqual([...panel.container.querySelectorAll('h3')].map((element) => element.textContent), ['Homebrew']);
+    assert.match(panel.container.textContent, /匹配 5 \/ 共 5 个工具/);
+    assert.equal(homebrewChip.getAttribute('aria-pressed'), 'true');
+
+    // Ecosystem + status chips compose.
+    const recommendedChip = [...panel.container.querySelectorAll('[data-dsh-cli-doctor-toolbar] button')].find((button) => button.textContent === '建议更新');
+    await act(async () => {
+      recommendedChip.click();
+    });
+    await flush();
+    assert.deepEqual(toolOnlyNames(panel.container).sort(), ['up-recommended']);
+
+    await act(async () => {
+      homebrewChip.click();
+    });
+    await flush();
+    assert.equal(panel.container.querySelectorAll('h3').length, 2, 'clearing the ecosystem chip restores both blocks');
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('panel: status chips reuse the summary buckets and compose with the summary card filter', async () => {
+  const panel = await mountPanel(snapshotRoute(filterReport()));
+  try {
+    await settle();
+    const statusChip = [...panel.container.querySelectorAll('[data-dsh-cli-doctor-toolbar] button')].find((button) => button.textContent === '建议更新');
+    assert.ok(statusChip);
+    await act(async () => {
+      statusChip.click();
+    });
+    await flush();
+    assert.deepEqual(toolOnlyNames(panel.container).sort(), ['npm-recommended', 'up-recommended']);
+    assert.equal(statusChip.getAttribute('aria-pressed'), 'true');
+
+    // Combine with the summary card filter: 有可用更新 ∩ 建议更新.
+    await act(async () => {
+      summaryButton(panel.container, '有可用更新').click();
+    });
+    await flush();
+    assert.deepEqual(toolOnlyNames(panel.container).sort(), ['npm-recommended', 'up-recommended']);
+    assert.equal(summaryButton(panel.container, '有可用更新').getAttribute('aria-pressed'), 'true');
+
+    await act(async () => {
+      summaryButton(panel.container, '目标待核验').click();
+    });
+    await flush();
+    assert.equal(toolOnlyNames(panel.container).length, 0, 'the two filters intersect');
+    // The toolbar's 清除筛选 only clears toolbar filters; the summary-card
+    // bucket keeps narrowing until its own card is cleared again.
+    await act(async () => {
+      const toolbarClear = [...panel.container.querySelectorAll('[data-dsh-cli-doctor-toolbar] button')].find((button) => button.textContent === '清除筛选');
+      toolbarClear.click();
+    });
+    await flush();
+    assert.equal(toolOnlyNames(panel.container).length, 2, 'the summary bucket still applies');
+    await act(async () => {
+      summaryButton(panel.container, '已发现工具').click();
+    });
+    await flush();
+    assert.equal(toolOnlyNames(panel.container).length, 6);
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('panel: 只看可行动 hides steady tools and the dependency toggle controls the dependency layer', async () => {
+  const panel = await mountPanel(snapshotRoute(filterReport()));
+  try {
+    await settle();
+    assert.ok(panel.container.textContent.includes('依赖包类 · 查看 1 个依赖'));
+    await act(async () => {
+      buttonByText(panel.container, '依赖层').click();
+    });
+    await flush();
+    assert.equal(panel.container.textContent.includes('依赖包类'), false);
+    assert.equal(buttonByText(panel.container, '依赖层').getAttribute('aria-pressed'), 'false');
+
+    await act(async () => {
+      buttonByText(panel.container, '只看可行动').click();
+    });
+    await flush();
+    const names = toolOnlyNames(panel.container);
+    assert.equal(names.includes('up-steady'), false, 'steady tools are not actionable');
+    assert.equal(names.length, 5, 'the dependency layer is still off from the previous step');
+    assert.equal(buttonByText(panel.container, '只看可行动').getAttribute('aria-pressed'), 'true');
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('panel: sorting switches between severity and name order', async () => {
+  const panel = await mountPanel(snapshotRoute(filterReport()));
+  try {
+    await settle();
+    const homebrewNames = () => [...[...panel.container.querySelectorAll('section')][0]
+      .querySelectorAll('article[data-dsh-cli-doctor-row="工具"] h4')].map((element) => element.textContent);
+    assert.deepEqual(homebrewNames(), [
+      'up-blocked', 'up-review', 'up-recommended', 'up-unknown', 'up-steady',
+    ]);
+    const select = panel.container.querySelector('[data-dsh-cli-doctor-toolbar] select');
+    setSelectValue(select, 'name');
+    await flush();
+    assert.deepEqual(homebrewNames(), [
+      'up-blocked', 'up-recommended', 'up-review', 'up-steady', 'up-unknown',
+    ]);
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('panel: compact rows expand on demand and the expand set survives remounts', async () => {
+  const panel = await mountPanel(snapshotRoute(filterReport()));
+  try {
+    await settle();
+    assert.equal(panel.container.querySelector('[data-dsh-cli-doctor-detail]'), null, 'rows start collapsed');
+    const row = [...panel.container.querySelectorAll('[data-dsh-cli-doctor-row]')].find((element) => element.textContent.includes('up-recommended'));
+    const toggle = [...row.querySelectorAll('button')].find((button) => button.textContent === '展开');
+    await act(async () => {
+      toggle.click();
+    });
+    await flush();
+    assert.ok(panel.container.querySelector('[data-dsh-cli-doctor-detail]'), 'the detail block renders when expanded');
+    assert.ok(panel.container.textContent.includes('brew upgrade up-recommended'));
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+
+    await panel.mounted.unmount();
+    const remounted = await mount(React.createElement(panel.registerCalls[1].component));
+    try {
+      await settle(2);
+      assert.ok(remounted.container.querySelector('[data-dsh-cli-doctor-detail]'), 'the expanded set lives in the store');
+    } finally {
+      await remounted.unmount();
+    }
+    panel.mounted.unmount = async () => {};
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('panel: the standard density renders the full cards with commands and impact', async () => {
+  const panel = await mountPanel(snapshotRoute(filterReport()));
+  try {
+    await settle();
+    assert.equal(panel.container.querySelectorAll('[data-dsh-cli-doctor-row]').length > 0, true);
+    await act(async () => {
+      buttonByText(panel.container, '标准').click();
+    });
+    await flush();
+    assert.equal(panel.container.querySelectorAll('[data-dsh-cli-doctor-row]').length, 0);
+    assert.ok(panel.container.textContent.includes('手动命令'));
+    assert.ok(panel.container.textContent.includes('升级建议 · 建议更新'));
+    assert.equal(buttonByText(panel.container, '标准').getAttribute('aria-pressed'), 'true');
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('panel: a row copies its command through the clipboard seam', async () => {
+  const copied = [];
+  const clipboardStub = installClipboard({ writeText: async (value) => copied.push(value) });
+  const panel = await mountPanel(snapshotRoute(filterReport()));
+  try {
+    await settle();
+    const row = [...panel.container.querySelectorAll('[data-dsh-cli-doctor-row]')].find((element) => element.textContent.includes('up-recommended'));
+    const copyButton = [...row.querySelectorAll('button')].find((button) => button.textContent === '复制命令');
+    assert.ok(copyButton, 'an actionable recommended row offers 复制命令');
+    await act(async () => {
+      copyButton.click();
+    });
+    await settle(1);
+    assert.deepEqual(copied, ['brew upgrade up-recommended']);
+    assert.ok(panel.container.querySelector('[data-dsh-cli-doctor-copy-feedback]'));
+
+    // Only rows whose showCommand rule holds offer 复制命令.
+    const blockedRow = [...panel.container.querySelectorAll('[data-dsh-cli-doctor-row]')].find((element) => element.textContent.includes('up-blocked'));
+    assert.equal([...blockedRow.querySelectorAll('button')].some((button) => button.textContent === '复制命令'), false);
+    const reviewRow = [...panel.container.querySelectorAll('[data-dsh-cli-doctor-row]')].find((element) => element.textContent.includes('up-review'));
+    assert.equal([...reviewRow.querySelectorAll('button')].some((button) => button.textContent === '复制命令'), false);
+  } finally {
+    await panel.cleanup();
+    clipboardStub.restore();
+  }
+});
+
+test('panel: 复制全部建议命令 copies only recommended entries with source comments', async () => {
+  const copied = [];
+  const clipboardStub = installClipboard({ writeText: async (value) => copied.push(value) });
+  const panel = await mountPanel(snapshotRoute(filterReport()));
+  try {
+    await settle();
+    await act(async () => {
+      buttonByText(panel.container, '复制全部建议命令').click();
+    });
+    await settle(1);
+    assert.equal(copied.length, 1);
+    assert.ok(copied[0].includes('# Homebrew · up-recommended（升级建议 · 建议更新；本插件不执行，仅供人工核对）'));
+    assert.ok(copied[0].includes('brew upgrade up-recommended'));
+    assert.equal(copied[0].includes('up-review'), false);
+    assert.equal(copied[0].includes('up-blocked'), false);
+  } finally {
+    await panel.cleanup();
+    clipboardStub.restore();
+  }
+});
+
+test('panel: 复制全部建议命令 reports when nothing is safe to copy', async () => {
+  const copied = [];
+  const clipboardStub = installClipboard({ writeText: async (value) => copied.push(value) });
+  const report = reportFixture();
+  report.managers.homebrew.tools = report.managers.homebrew.tools.filter((tool) => tool.name !== 'up-recommended');
+  report.managers.npm_global.tools = report.managers.npm_global.tools.filter((tool) => tool.name !== 'npm-recommended');
+  const panel = await mountPanel(snapshotRoute(report));
+  try {
+    await settle();
+    await act(async () => {
+      buttonByText(panel.container, '复制全部建议命令').click();
+    });
+    await settle(1);
+    assert.equal(copied.length, 0);
+    assert.match(panel.container.textContent, /没有可复制的建议更新命令/);
+  } finally {
+    await panel.cleanup();
+    clipboardStub.restore();
+  }
+});
+
+test('panel: a failing clipboard falls back to the textarea for command copies too', async () => {
+  const clipboardStub = installClipboard({ writeText: async () => { throw new Error('denied'); } });
+  const panel = await mountPanel(snapshotRoute(filterReport()));
+  try {
+    await settle();
+    const row = [...panel.container.querySelectorAll('[data-dsh-cli-doctor-row]')].find((element) => element.textContent.includes('up-recommended'));
+    await act(async () => {
+      [...row.querySelectorAll('button')].find((button) => button.textContent === '复制命令').click();
+    });
+    await settle(1);
+    const textarea = panel.container.querySelector('textarea');
+    assert.ok(textarea);
+    assert.equal(textarea.value, 'brew upgrade up-recommended');
+  } finally {
+    await panel.cleanup();
+    clipboardStub.restore();
+  }
+});
+
+test('panel: 与上次相比 renders the three deltas and hides without a previous record', async () => {
+  const checkedAt = '2026-12-05T08:00:00.000Z';
+  const entries = [
+    { checkedAt, summary: { updateCount: 5, conflictCount: 3, uncertainCount: 1 } },
+    { checkedAt: '2026-12-01T08:00:00.000Z', summary: { updateCount: 2, conflictCount: 1, uncertainCount: 0 } },
+  ];
+  const panel = await mountPanel(hostWithHistory(filterReport(), entries, { checkedAt }));
+  try {
+    await settle(2);
+    const diff = panel.container.querySelector('[data-dsh-cli-doctor-diff]');
+    assert.ok(diff, 'the previous history entry renders the diff');
+    assert.match(diff.textContent, /与上次相比/);
+    assert.match(diff.textContent, /新增可更新 3/);
+    assert.match(diff.textContent, /新增依赖冲突 2/);
+  } finally {
+    await panel.cleanup();
+  }
+
+  const single = await mountPanel(hostWithHistory(filterReport(), [{ checkedAt, summary: { updateCount: 1 } }], { checkedAt }));
+  try {
+    await settle(2);
+    assert.equal(single.container.querySelector('[data-dsh-cli-doctor-diff]'), null, 'no previous record hides the diff');
+  } finally {
+    await single.cleanup();
+  }
+});
+
+test('panel: 已解决 appears when the update count drops', async () => {
+  const checkedAt = '2026-12-05T08:00:00.000Z';
+  const entries = [
+    { checkedAt, summary: { updateCount: 1, conflictCount: 0, uncertainCount: 0 } },
+    { checkedAt: '2026-12-01T08:00:00.000Z', summary: { updateCount: 4, conflictCount: 0, uncertainCount: 0 } },
+  ];
+  const panel = await mountPanel(hostWithHistory(filterReport(), entries, { checkedAt }));
+  try {
+    await settle(2);
+    assert.match(panel.container.querySelector('[data-dsh-cli-doctor-diff]').textContent, /已解决 3/);
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('store: the toolbar state persists across remounts and resets on dispose', async () => {
+  const first = await mountPanel(snapshotRoute(filterReport()));
+  try {
+    await settle();
+    await act(async () => {
+      buttonByText(first.container, '只看可行动').click();
+    });
+    await flush();
+    await first.mounted.unmount();
+    const remounted = await mount(React.createElement(first.registerCalls[1].component));
+    try {
+      await settle(2);
+      assert.equal(buttonByText(remounted.container, '只看可行动').getAttribute('aria-pressed'), 'true');
+      assert.equal(toolOnlyNames(remounted.container).length, 5, '5 actionable tools');
+    } finally {
+      await remounted.unmount();
+    }
+    first.mounted.unmount = async () => {};
+  } finally {
+    await first.cleanup();
+  }
+  const second = await mountPanel(snapshotRoute(filterReport()));
+  try {
+    await settle();
+    assert.equal(buttonByText(second.container, '只看可行动').getAttribute('aria-pressed'), 'false');
+    assert.equal(toolOnlyNames(second.container).length, 6);
+  } finally {
+    await second.cleanup();
+  }
+});
+
+test('store: fetchHistory populates the history used by the diff and reset clears it', async () => {
+  const fetchStub = installFetch((url) => {
+    if (url.includes('/health')) return jsonResponse(healthPayload());
+    if (url.includes('/snapshot')) return jsonResponse(snapshotPayload(filterReport(), { autoCheck: false }));
+    if (url.includes('/history')) return jsonResponse(historyPayload([{ checkedAt: 'b', summary: { updateCount: 2 } }, { checkedAt: 'a', summary: { updateCount: 1 } }]));
+    throw new Error(`unexpected request: ${url}`);
+  });
+  try {
+    clientStore.resetStore();
+    await clientStore.bootstrap();
+    await flush();
+    assert.equal(clientStore.getState().history.length, 2);
+    assert.ok(fetchStub.calls.some((call) => call.url.includes('/history?limit=2')));
+  } finally {
+    clientStore.resetStore();
+    fetchStub.restore();
+  }
+  assert.deepEqual(clientStore.getState().history, []);
+});
+
+test('panel: the fast entry posts mode=fast&force=1 and labels the incomplete result', async () => {
+  const fastReport = {
+    ...filterReport(),
+    managers: {
+      homebrew: {
+        tools: [
+          { name: 'fast-tool', current: '1.0.0', latest: null, outdated: null },
+        ],
+        deps: [],
+      },
+    },
+  };
+  let requestUrl = null;
+  const panel = await mountPanel((url, init) => {
+    if (url.includes('/health')) return jsonResponse(healthPayload());
+    if (url.includes('/snapshot')) return jsonResponse(snapshotPayload(filterReport(), { autoCheck: false }));
+    if (url.includes('/history')) return jsonResponse(historyPayload([]));
+    if (url.includes('/check')) {
+      requestUrl = url;
+      return jsonResponse(checkPayload(fastReport, { mode: 'fast' }));
+    }
+    throw new Error(`unexpected request: ${url}`);
+  });
+  try {
+    await settle();
+    const fastButton = buttonByText(panel.container, '快速检查（不联网比对版本）');
+    assert.ok(fastButton);
+    await act(async () => {
+      fastButton.click();
+    });
+    await settle();
+    assert.match(requestUrl, /^\/api\/cli-doctor\/check\?/);
+    assert.match(requestUrl, /mode=fast/);
+    assert.match(requestUrl, /force=1/);
+    const text = panel.container.textContent;
+    assert.match(text, /检查档位：快速档/);
+    assert.match(text, /未比对最新版本/);
+    assert.match(text, /不能作为升级结论/);
+    assert.ok(text.includes('fast-tool'));
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('panel: clearing the toolbar filters restores the full list', async () => {
+  const panel = await mountPanel(snapshotRoute(filterReport()));
+  try {
+    await settle();
+    setInputValue(searchBox(panel.container), 'up');
+    await waitForDebounce();
+    assert.ok(toolCardNames(panel.container).length < 6);
+    await act(async () => {
+      buttonByText(panel.container, '清除筛选').click();
+    });
+    await flush();
+    assert.equal(toolCardNames(panel.container).length, 7, '6 tools + the dependency row');
+    assert.equal(searchBox(panel.container).value, '');
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+
+/* ------------------------------------------- locale (CONTRACT.md §v2.17) -- */
+
+/** A minimal platform locale service: untyped register + bind + LocaleFace. */
+function createFakeLocale({ active = 'zh', failRegister = false } = {}) {
+  const dicts = new Map();
+  const listeners = new Set();
+  const state = { active, revision: 0 };
+  const notify = () => {
+    state.revision += 1;
+    for (const listener of [...listeners]) listener();
+  };
+  const service = {
+    registered: [],
+    register(ns, localeOrDicts, dict) {
+      if (failRegister) throw new Error('locale namespace already has locale');
+      const pairs = typeof localeOrDicts === 'string' ? [[localeOrDicts, dict]] : Object.entries(localeOrDicts);
+      if (!dicts.has(ns)) dicts.set(ns, new Map());
+      for (const [locale, entries] of pairs) {
+        service.registered.push({ ns, locale, dict: entries });
+        dicts.get(ns).set(locale, entries);
+      }
+      notify();
+      return () => {
+        for (const [locale] of pairs) dicts.get(ns)?.delete(locale);
+        notify();
+      };
+    },
+    bind(ns) {
+      return (key, params) => {
+        const chain = state.active === 'en' ? ['en'] : [state.active, 'en'];
+        let template = null;
+        for (const locale of chain) {
+          const value = dicts.get(ns)?.get(locale)?.[key];
+          if (typeof value === 'string' && value) {
+            template = value;
+            break;
+          }
+        }
+        if (template === null) return key;
+        if (!params) return template;
+        return template.replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match));
+      };
+    },
+    getSnapshot: () => ({ active: state.active, locales: ['zh', 'en'], revision: state.revision }),
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    setLocale(id) {
+      state.active = id;
+      notify();
+    },
+  };
+  return service;
+}
+
+/** A fake `configForms` service plus the form it hands out. */
+function createFakeConfigForms({ value = { autoCheck: true, staleAfterHours: 12, keepHistory: 20, checkTimeoutMs: 900000, pypiIndex: '', pipTimeoutMs: 90000 }, status = 'ready', writable = true, revision = 7, mutate = null } = {}) {
+  const listeners = new Set();
+  let snapshot = { status, value, writable, revision, base: undefined, user: undefined };
+  const form = {
+    calls: [],
+    getSnapshot: () => snapshot,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    async mutate(ops, expectedRevision) {
+      form.calls.push({ ops, expectedRevision });
+      if (mutate) return mutate(ops, expectedRevision);
+      const next = { ...(snapshot.value || {}) };
+      for (const op of ops) next[op.path[0]] = op.value;
+      snapshot = { ...snapshot, value: next, revision: snapshot.revision + 1 };
+      for (const listener of [...listeners]) listener();
+      return true;
+    },
+  };
+  const forms = {
+    requested: [],
+    get(entryId) {
+      forms.requested.push(entryId);
+      return form;
+    },
+  };
+  return { forms, form };
+}
+
+/** Mount the panel against a context that can carry optional platform services. */
+async function mountWithServices(route, services = {}) {
+  const fetchStub = installFetch(route);
+  const fake = createFakeCtx();
+  const ctx = { ...fake.ctx };
+  if (services.locale || services.configForms) {
+    ctx.get = (name) => (name === 'locale' ? services.locale : name === 'configForms' ? services.configForms : undefined);
+  }
+  const dispose = bundle.moduleExports.apply(ctx);
+  const byName = (name) => fake.registerCalls.find((call) => call.options && call.options.name === name);
+  const mounted = await mount(React.createElement(byName('main').component));
+  return {
+    ...fake,
+    ctx,
+    fetchStub,
+    mounted,
+    container: mounted.container,
+    configComponent: byName('plugins.row.config')?.component ?? null,
+    async cleanup() {
+      await mounted.unmount();
+      dispose();
+      fetchStub.restore();
+    },
+  };
+}
+
+/** Render one component into a detached container (config page tests). */
+async function mountComponent(element) {
+  return mount(element);
+}
+
+test('locale: the zh and en dictionaries carry the same non-empty key set', () => {
+  const zhKeys = Object.keys(clientLocale.ZH);
+  const enKeys = Object.keys(clientLocale.EN);
+  assert.ok(zhKeys.length > 100, `the dictionary must cover the whole UI (got ${zhKeys.length} keys)`);
+  assert.deepEqual([...enKeys].sort(), [...zhKeys].sort(), 'en must translate exactly the zh keys');
+  for (const key of zhKeys) {
+    assert.equal(typeof clientLocale.ZH[key], 'string', `zh.${key} must be a string`);
+    assert.ok(clientLocale.ZH[key].length > 0, `zh.${key} must not be blank`);
+    assert.equal(typeof clientLocale.EN[key], 'string', `en.${key} must be a string`);
+    assert.ok(clientLocale.EN[key].length > 0, `en.${key} must not be blank`);
+  }
+  assert.equal(clientLocale.LOCALE_NAMESPACE, 'cliDoctor');
+  assert.deepEqual(clientLocale.LOCALE_IDS, ['zh', 'en']);
+  // The exported contract constants must stay the dictionary's own values.
+  assert.equal(view.DEP_CANDIDATE_LABEL, clientLocale.ZH['status.depCandidate']);
+  assert.equal(view.DEP_REVIEW_LABEL, clientLocale.ZH['rec.depReview']);
+  assert.equal(view.KIND_TOOL, clientLocale.ZH['kind.tool']);
+});
+
+test('locale.createTranslate: interpolates, falls back to zh and never returns blank', () => {
+  const t = clientLocale.createTranslate(clientLocale.EN);
+  assert.equal(t('summary.updateCount'), 'Updates available');
+  assert.equal(t('overlay.count', { count: 3 }), '3 updates available');
+  // A key the injected dictionary misses falls back to the built-in Chinese copy.
+  const partial = clientLocale.createTranslate({ 'summary.updateCount': 'Updates' });
+  assert.equal(partial('summary.updateCount'), 'Updates');
+  assert.equal(partial('summary.toolCount'), clientLocale.ZH['summary.toolCount']);
+  // An unknown key shows the key itself instead of an empty string.
+  assert.equal(partial('totally.unknown.key'), 'totally.unknown.key');
+  // An unknown placeholder is left alone.
+  assert.equal(t('overlay.count', { other: 1 }), '{count} updates available');
+  assert.equal(clientLocale.toTranslate(null), clientLocale.zhTranslate);
+});
+
+test('view: an injected English dictionary renders English labels and keeps the tones', () => {
+  const en = clientLocale.EN;
+  assert.deepEqual(view.statusFor({ outdated: true, latest: '2.0.0' }, view.KIND_TOOL, en), ['Update available', 'update']);
+  assert.deepEqual(view.statusFor({ current: '2.0.0', latest: '1.0.0' }, view.KIND_TOOL, en), ['Version-line anomaly', 'anomaly']);
+  assert.deepEqual(view.statusFor({ latest: '1.1.0' }, view.KIND_DEP, en), [en['status.depCandidate'], 'review']);
+  assert.equal(view.recommendationFor({ outdated: null, latest: '2.0.0' }, view.KIND_TOOL, en)[0], 'Cannot tell');
+  assert.equal(view.recommendationFor({ outdated: false, latest: '1.0.0' }, view.KIND_TOOL, en)[0], 'No update needed');
+  const blocked = view.recommendationFor(
+    { outdated: true, latest: '2.0.0', impact: { checked: true, conflicts: [{ name: 'fd' }, { name: 'x' }], uncertain: [], dependents: [], indirect: [] } },
+    view.KIND_TOOL,
+    en,
+  );
+  assert.equal(blocked[0], 'Hold');
+  assert.equal(blocked[1], 'blocked');
+  assert.equal(blocked[2], 'The target version violates the declared constraints of 2 installed projects.');
+  assert.equal(view.modeLabel('fast', en), 'Fast');
+  assert.match(view.modeCaveat('fast', en), /not an upgrade conclusion/);
+  assert.equal(view.modeCaveat('full', en), null);
+  assert.equal(view.degradedReasonLabel('latest-unchecked', en), 'Latest versions not checked online');
+  assert.equal(view.degradedManagerLabel('python_pip', en), 'Python / pip');
+  assert.equal(view.degradedManagerLabel('unknown', en), 'Unknown ecosystem');
+  assert.equal(view.managerTitle('npm_global', en), 'npm global');
+  assert.equal(view.kindLabel(view.KIND_DEP, en), 'Dependency');
+  assert.equal(view.summaryLabel('updateCount', en), 'Updates available');
+  assert.equal(view.depRiskLabel('conflictCount', en), 'Dependency conflicts');
+  const now = Date.parse('2026-11-06T12:00:00.000Z');
+  assert.equal(view.relativeTime('2026-11-06T11:55:00.000Z', now, en), '5 min ago');
+  assert.equal(view.relativeTime(null, now, en), 'Time unknown');
+  assert.equal(view.formatDuration(12345, en), '12.3 s');
+  assert.equal(view.formatDuration(null, en), 'Duration unknown');
+  assert.equal(view.formatScope({}, en), 'Not stated');
+  const impact = view.impactView({
+    impact: { checked: true, scope: 'Homebrew', dependents: [{ name: 'fd', version: '1', requirement: '>=2' }], conflicts: [{ name: 'fd', requirement: '>=2' }], uncertain: [{ name: 'u' }], indirect: [] },
+  }, en);
+  assert.match(impact.entries[0].text, /conflicts with the target version/);
+  assert.match(impact.entries[1].text, /to verify/);
+  // The counters and the filter predicates must not change with the locale.
+  const zhCounts = view.summarize(sampleReport());
+  const enCounts = view.summarize(sampleReport(), en);
+  for (const field of ['toolCount', 'updateCount', 'recommendedCount', 'reviewCount', 'unknownCount', 'depCount', 'conflictCount', 'uncertainCount']) {
+    assert.equal(enCounts[field], zhCounts[field], `${field} must not depend on the locale`);
+  }
+  assert.deepEqual(enCounts.blocks.map((block) => block.key), zhCounts.blocks.map((block) => block.key));
+  assert.equal(enCounts.blocks[0].title, 'Homebrew');
+  assert.equal(view.toolMatchesSummaryFilter({ outdated: true, latest: '2.0.0' }, 'updateCount', en), true);
+});
+
+test('report: the Markdown export and the command list follow the injected dictionary', () => {
+  const markdown = clientReport.buildMarkdownReport(sampleReport(), {
+    pluginVersion: '0.4.0',
+    checkedAt: '2026-10-13T07:31:02.000Z',
+    mode: 'full',
+    elapsedMs: 12345,
+    stale: false,
+    now: Date.parse('2026-10-13T07:32:00.000Z'),
+    dict: clientLocale.EN,
+  });
+  assert.ok(markdown.startsWith('# CLI Doctor diagnosis report'));
+  for (const expected of [
+    '## Basics', '## Summary counters', '## Actionable tool details',
+    '## Dependency conflicts and unverified dependencies', '## Already up to date',
+    '## Unchecked items and degradation', '## Status and recommendation semantics',
+    '## Read-only policy', '## Data source',
+    '| Tools found | 6 |', 'Plugin version: 0.4.0', 'Mode: Full',
+    'Status: Update available', 'Recommendation: Recommended',
+    'Upgrade command (this plugin never runs it, for human review only)',
+  ]) {
+    assert.ok(markdown.includes(expected), `english markdown must contain "${expected}"`);
+  }
+  // The report body check.js produces stays verbatim (out of scope, §v2.17).
+  assert.ok(markdown.includes('当前 PATH 与全局环境'), 'the report body scope stays as check.js wrote it');
+  assert.ok(markdown.includes('本次只读检查提示') || markdown.includes('winget（当前系统不适用）'), 'check.js notes stay verbatim');
+  assert.equal(/请运行|请执行|立即升级|交给 Agent/.test(markdown), false);
+  // No Chinese fixed sentence may leak into the English export.
+  for (const leaked of ['## 基本信息', '## 只读说明', '插件版本：', '已发现工具']) {
+    assert.equal(markdown.includes(leaked), false, `"${leaked}" must not appear in the English export`);
+  }
+
+  // The command list selects by recommendation tone, so an English dictionary
+  // still copies exactly the recommended entries.
+  const commandReport = {
+    managers: {
+      homebrew: {
+        tools: [
+          {
+            name: 'yes-please', current: '1.0.0', latest: '1.1.0', outdated: true, upgrade_cmd: 'brew upgrade yes-please',
+            impact: { checked: true, scope: 'Homebrew 依赖', dependents: [], conflicts: [], uncertain: [], indirect: [] },
+          },
+          {
+            name: 'no-thanks', current: '1.0.0', latest: '1.1.0', outdated: true, upgrade_cmd: 'brew upgrade no-thanks',
+            impact: { checked: true, scope: 'Homebrew 依赖', dependents: [], conflicts: [], uncertain: [{ name: 'u' }], indirect: [] },
+          },
+        ],
+        deps: [],
+      },
+    },
+  };
+  assert.equal(
+    clientReport.buildRecommendedCommands(commandReport, clientLocale.EN),
+    '# Homebrew · yes-please (upgrade advice · Recommended; this plugin never runs it, for human review only)\nbrew upgrade yes-please',
+  );
+  assert.equal(
+    clientReport.buildRecommendedCommands(commandReport),
+    '# Homebrew · yes-please（升级建议 · 建议更新；本插件不执行，仅供人工核对）\nbrew upgrade yes-please',
+  );
+});
+
+test('api.errorMessage: a captured failure is re-worded for the active locale', () => {
+  const error = { code: 'host', status: 404, hostCode: 'not-found', message: api.HOST_ERROR_TEXT['not-found'] };
+  assert.match(api.errorMessage(error), /Host 半体可能没有加载/);
+  assert.match(api.errorMessage(error, clientLocale.EN), /the Host half may not be loaded/);
+  assert.equal(api.errorMessage({ code: 'network', detail: 'boom', message: 'x' }, clientLocale.EN), 'Could not reach the diagnosis service: boom');
+  assert.equal(api.errorMessage({ code: 'no-fetch' }, clientLocale.EN), 'This environment has no fetch, so the diagnosis service cannot be reached.');
+  assert.equal(api.errorMessage({ code: 'malformed', variant: 'cancel' }, clientLocale.EN), 'The cancel response could not be recognized.');
+  // An error this plugin cannot re-derive keeps its captured message.
+  assert.equal(api.errorMessage({ code: 'weird', message: 'verbatim' }), 'verbatim');
+  // failureMessage itself takes the dictionary too.
+  assert.equal(api.failureMessage(500, 'exit-3', clientLocale.EN), 'The diagnosis process ended with exit code 3.');
+});
+
+test('api.fetchSnapshot: full=false asks for the summary only, the default keeps ?full=1', async () => {
+  const seen = [];
+  const fetchImpl = async (url) => {
+    seen.push(url);
+    return jsonResponse({ ok: true, snapshot: null, busy: false, cache: null, degradedRun: null });
+  };
+  await api.fetchSnapshot({ fetch: fetchImpl });
+  await api.fetchSnapshot({ fetch: fetchImpl, full: false });
+  await api.fetchSnapshot({ fetch: fetchImpl, full: true });
+  assert.deepEqual(seen, [
+    '/api/cli-doctor/snapshot?full=1',
+    '/api/cli-doctor/snapshot',
+    '/api/cli-doctor/snapshot?full=1',
+  ]);
+});
+
+test('apply: the optional locale service is wired, both dictionaries register and the panel follows a switch', async () => {
+  const locale = createFakeLocale({ active: 'en' });
+  const panel = await mountWithServices(snapshotRoute(), { locale });
+  try {
+    await settle();
+    assert.deepEqual(locale.registered.map((entry) => [entry.ns, entry.locale]), [['cliDoctor', 'zh'], ['cliDoctor', 'en']]);
+    assert.equal(locale.registered[0].dict, bundle.moduleExports.ZH);
+    assert.equal(locale.registered[1].dict, bundle.moduleExports.EN);
+    assert.equal(bundle.moduleExports.hasLocaleService(), true);
+
+    const text = panel.container.textContent;
+    assert.match(text, /Current state: Diagnosis complete/);
+    assert.match(text, /Updates available/);
+    assert.match(text, /Tools found/);
+    assert.match(text, /Diagnose current state/);
+    assert.equal(text.includes('有可用更新'), false, 'no Chinese label may remain in the English rendering');
+
+    // A language switch re-renders the mounted panel (slot-rendered copy follows live).
+    await act(async () => {
+      locale.setLocale('zh');
+    });
+    await flush();
+    assert.match(panel.container.textContent, /当前状态：诊断完成/);
+    assert.match(panel.container.textContent, /有可用更新/);
+  } finally {
+    await panel.cleanup();
+  }
+  assert.equal(bundle.moduleExports.hasLocaleService(), false, 'disposal restores the built-in fallback');
+});
+
+test('apply: a runtime without the locale service renders the built-in Chinese copy', async () => {
+  const panel = await mountWithServices(snapshotRoute());
+  try {
+    await settle();
+    assert.equal(bundle.moduleExports.hasLocaleService(), false);
+    const text = panel.container.textContent;
+    assert.match(text, /当前状态：诊断完成/);
+    assert.match(text, /有可用更新/);
+    assert.match(text, /已发现工具/);
+    assert.equal(text.includes('Updates available'), false);
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('apply: a locale service that refuses the registration is contained and falls back to zh', async () => {
+  const warnings = [];
+  const previousWarn = console.warn;
+  console.warn = (message) => warnings.push(String(message));
+  const locale = createFakeLocale({ active: 'en', failRegister: true });
+  const panel = await mountWithServices(snapshotRoute(), { locale });
+  try {
+    await settle();
+    assert.equal(warnings.length, 2, 'one warning per refused dictionary');
+    assert.match(warnings[0], /could not register the zh dictionary/);
+    const text = panel.container.textContent;
+    assert.match(text, /当前状态：诊断完成/, 'the built-in Chinese fallback still renders');
+    assert.match(text, /有可用更新/);
+  } finally {
+    console.warn = previousWarn;
+    await panel.cleanup();
+  }
+});
+
+test('apply: a locale service whose get() throws is contained', async () => {
+  const warnings = [];
+  const previousWarn = console.warn;
+  console.warn = (message) => warnings.push(String(message));
+  const fetchStub = installFetch(snapshotRoute());
+  const fake = createFakeCtx();
+  const ctx = {
+    ...fake.ctx,
+    get(name) {
+      if (name === 'locale') throw new Error('locale exploded');
+      return undefined;
+    },
+  };
+  const dispose = bundle.moduleExports.apply(ctx);
+  const Panel = fake.registerCalls.find((call) => call.options.name === 'main').component;
+  const mounted = await mount(React.createElement(Panel));
+  try {
+    await settle();
+    assert.equal(warnings.some((message) => /could not read the locale service/.test(message)), true);
+    assert.match(mounted.container.textContent, /当前状态：诊断完成/);
+  } finally {
+    console.warn = previousWarn;
+    await mounted.unmount();
+    dispose();
+    fetchStub.restore();
+  }
+});
+
+/* ------------------------------- configuration page (CONTRACT.md §v2.18) -- */
+
+test('config: the row registers plugins.row.config under its package#row key and reads configForms', async () => {
+  const { forms } = createFakeConfigForms();
+  const panel = await mountWithServices(snapshotRoute(), { configForms: forms });
+  try {
+    await settle();
+    const entry = panel.registerCalls.find((call) => call.options.name === 'plugins.row.config');
+    assert.ok(entry, 'the configuration seat must be registered');
+    assert.deepEqual(entry.options, { name: 'plugins.row.config', key: 'dsh-cli-doctor#cli-doctor' });
+    assert.equal(entry.options.locale, undefined, 'no locale option: a missing locale face must never break assembly');
+    assert.equal(typeof entry.component, 'function');
+    assert.deepEqual(forms.requested, ['cli-doctor'], 'the page reads the cli-doctor entry form');
+    assert.equal(bundle.moduleExports.getConfigForm() !== null, true);
+  } finally {
+    await panel.cleanup();
+  }
+  assert.equal(bundle.moduleExports.getConfigForm(), null, 'disposal drops the form');
+});
+
+test('config: view=summary renders the one-liner only', async () => {
+  const { forms } = createFakeConfigForms();
+  const panel = await mountWithServices(snapshotRoute(), { configForms: forms });
+  try {
+    const mounted = await mountComponent(React.createElement(panel.configComponent, { view: 'summary' }));
+    try {
+      assert.equal(mounted.container.textContent, '只读体检的缓存、过期自动复查与检查超时设置。');
+      assert.equal(mounted.container.querySelector('input'), null, 'the summary view renders no control');
+    } finally {
+      await mounted.unmount();
+    }
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('config: the page shows the accepted values and saves one atomic mutation fenced by the read revision', async () => {
+  const { forms, form } = createFakeConfigForms({ revision: 42 });
+  const panel = await mountWithServices(snapshotRoute(), { configForms: forms });
+  try {
+    const mounted = await mountComponent(React.createElement(panel.configComponent, { view: 'page' }));
+    try {
+      const page = mounted.container.querySelector('[data-dsh-cli-doctor-config]');
+      assert.ok(page, 'the page view renders the form');
+      assert.equal(page.getAttribute('data-dsh-cli-doctor-config-readonly'), null);
+
+      const autoCheck = mounted.container.querySelector('#cli-doctor-config-autoCheck');
+      const hours = mounted.container.querySelector('#cli-doctor-config-staleAfterHours');
+      const index = mounted.container.querySelector('#cli-doctor-config-pypiIndex');
+      assert.equal(autoCheck.checked, true);
+      assert.equal(hours.value, '12');
+      assert.equal(index.value, '');
+
+      await act(async () => {
+        autoCheck.click();
+      });
+      setInputValue(hours, '6');
+      setInputValue(index, 'https://example.invalid/simple');
+
+      const save = mounted.container.querySelector('[data-dsh-cli-doctor-config-save]');
+      assert.equal(save.disabled, false, 'staged edits enable the save control');
+      await act(async () => {
+        save.click();
+      });
+      await settle(2);
+
+      assert.equal(form.calls.length, 1, 'one atomic mutation, not one write per field');
+      assert.equal(form.calls[0].expectedRevision, 42, 'the write carries the revision the editor read');
+      assert.deepEqual(form.calls[0].ops, [
+        { op: 'set', path: ['autoCheck'], value: false },
+        { op: 'set', path: ['staleAfterHours'], value: 6 },
+        { op: 'set', path: ['pypiIndex'], value: 'https://example.invalid/simple' },
+      ]);
+      assert.match(mounted.container.textContent, /已保存/);
+      assert.equal(save.disabled, true, 'a clean form cannot re-save');
+    } finally {
+      await mounted.unmount();
+    }
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('config: an invalid value blocks the save and a refused write reports a failure', async () => {
+  const { forms, form } = createFakeConfigForms({ mutate: async () => false });
+  const panel = await mountWithServices(snapshotRoute(), { configForms: forms });
+  try {
+    const mounted = await mountComponent(React.createElement(panel.configComponent, { view: 'page' }));
+    try {
+      const hours = mounted.container.querySelector('#cli-doctor-config-staleAfterHours');
+      setInputValue(hours, '');
+      const save = mounted.container.querySelector('[data-dsh-cli-doctor-config-save]');
+      assert.equal(save.disabled, true, 'an unparsable number must not be written');
+      assert.match(mounted.container.textContent, /有字段的值无效/);
+      assert.equal(form.calls.length, 0, 'nothing may be written while a field is invalid');
+
+      setInputValue(hours, '8');
+      await act(async () => {
+        mounted.container.querySelector('[data-dsh-cli-doctor-config-save]').click();
+      });
+      await settle(2);
+      assert.equal(form.calls.length, 1);
+      assert.match(mounted.container.textContent, /保存失败/);
+    } finally {
+      await mounted.unmount();
+    }
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('config: no schema, an unavailable namespace, a read-only profile and no service all explain instead of throwing', async () => {
+  const cases = [
+    { label: 'unavailable', forms: createFakeConfigForms({ status: 'unavailable', value: null }), expect: /没有可写的配置表单/ },
+    { label: 'no-value', forms: createFakeConfigForms({ status: 'ready', value: null }), expect: /没有可写的配置表单/ },
+    { label: 'not-writable', forms: createFakeConfigForms({ writable: false }), expect: /不接受配置写入/ },
+    { label: 'loading', forms: createFakeConfigForms({ status: 'loading', value: undefined }), expect: /正在读取配置/ },
+    { label: 'no-service', forms: null, expect: /没有提供配置表单服务/ },
+  ];
+  for (const entry of cases) {
+    const panel = await mountWithServices(snapshotRoute(), entry.forms ? { configForms: entry.forms.forms } : {});
+    try {
+      const mounted = await mountComponent(React.createElement(panel.configComponent, { view: 'page' }));
+      try {
+        const page = mounted.container.querySelector('[data-dsh-cli-doctor-config]');
+        assert.ok(page, `${entry.label}: the page must still render`);
+        assert.equal(page.getAttribute('data-dsh-cli-doctor-config-readonly'), entry.label === 'no-service' ? 'noForm' : entry.label === 'loading' ? 'loading' : entry.label === 'not-writable' ? 'notWritable' : 'unavailable');
+        assert.match(mounted.container.textContent, entry.expect);
+        assert.match(mounted.container.textContent, /autoCheck/, 'the read-only note still names the configuration keys');
+        assert.equal(mounted.container.querySelector('input'), null, `${entry.label}: a read-only page renders no control`);
+      } finally {
+        await mounted.unmount();
+      }
+    } finally {
+      await panel.cleanup();
+    }
+  }
+});
+
+test('config: the owner form prop is used when the runtime exposes no configForms service', async () => {
+  const { form } = createFakeConfigForms({ revision: 3 });
+  const panel = await mountWithServices(snapshotRoute());
+  try {
+    const mounted = await mountComponent(React.createElement(panel.configComponent, {
+      view: 'page',
+      form: { state: form.getSnapshot(), mutate: (ops, revision) => form.mutate(ops, revision) },
+    }));
+    try {
+      const hours = mounted.container.querySelector('#cli-doctor-config-staleAfterHours');
+      assert.equal(hours.value, '12');
+      setInputValue(hours, '9');
+      await act(async () => {
+        mounted.container.querySelector('[data-dsh-cli-doctor-config-save]').click();
+      });
+      await settle(2);
+      assert.deepEqual(form.calls[0].ops, [{ op: 'set', path: ['staleAfterHours'], value: 9 }]);
+      assert.equal(form.calls[0].expectedRevision, 3);
+    } finally {
+      await mounted.unmount();
+    }
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('config: the pure helpers normalize a torn form and never throw', () => {
+  const M = bundle.moduleExports;
+  assert.equal(M.readConfigState(null).reason, 'noForm');
+  assert.equal(M.readConfigState({}).reason, 'loading');
+  assert.equal(M.readConfigState({ state: { status: 'unavailable' } }).reason, 'unavailable');
+  assert.equal(M.readConfigState({ state: { status: 'ready', value: {}, writable: false } }).reason, 'notWritable');
+  assert.equal(M.readConfigState({ state: { status: 'ready', value: { autoCheck: false }, writable: true, revision: 2 } }).reason, null);
+  assert.equal(M.fieldValue({ autoCheck: false }, { key: 'autoCheck', type: 'boolean', fallback: true }), false);
+  assert.equal(M.fieldValue(null, { key: 'keepHistory', type: 'number', fallback: 20 }), 20);
+  assert.equal(M.fieldValue({ pypiIndex: 5 }, { key: 'pypiIndex', type: 'string', fallback: '' }), '');
+  assert.deepEqual(M.parseFieldInput({ type: 'number', min: 0 }, 'abc'), { ok: false });
+  assert.deepEqual(M.parseFieldInput({ type: 'number', min: 0 }, '-1'), { ok: false });
+  assert.deepEqual(M.parseFieldInput({ type: 'number' }, '12'), { ok: true, value: 12 });
+  assert.deepEqual(M.buildConfigOps({}), { ok: true, ops: [], invalid: [] });
+  assert.deepEqual(M.buildConfigOps({ autoCheck: 'true' }).ops, [{ op: 'set', path: ['autoCheck'], value: true }]);
+  assert.equal(M.buildConfigOps({ keepHistory: 'nope' }).ok, false);
 });

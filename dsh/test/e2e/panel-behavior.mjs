@@ -157,6 +157,46 @@ const DEGRADED_REPORT = {
   skipped: ['Homebrew: brew outdated 失败，未核对最新版本'],
 }
 
+/** v2.15 command-copy fixture: one recommended, one blocked, one review, one steady. */
+const COMMAND_REPORT = {
+  generated_at: '2026-12-06T00:00:00.000Z',
+  scope: '本机 CLI 工具与依赖包版本现状（只读检查）',
+  elapsed_ms: 1234,
+  skipped: [],
+  managers: {
+    homebrew: {
+      tools: [
+        {
+          name: 'alpha-rec', current: '1.0.0', latest: '1.1.0', outdated: true,
+          upgrade_cmd: 'brew upgrade alpha-rec',
+          impact: { checked: true, scope: 'Homebrew 依赖', dependents: [], indirect: [], conflicts: [], uncertain: [] },
+        },
+        {
+          name: 'beta-blocked', current: '1.0.0', latest: '2.0.0', outdated: true,
+          upgrade_cmd: 'brew upgrade beta-blocked',
+          impact: {
+            checked: true, scope: 'Homebrew 依赖', dependents: [], indirect: [],
+            conflicts: [{ name: 'alpha-rec', requirement: '<2' }], uncertain: [],
+          },
+        },
+        { name: 'gamma-review', current: '1.0.0', latest: '1.2.0', outdated: null, upgrade_cmd: 'brew upgrade gamma-review' },
+        { name: 'delta-steady', current: '2.0.0', latest: '2.0.0', outdated: false },
+      ],
+      deps: [],
+    },
+    npm_global: { tools: [], deps: [] },
+    python_pip: { tools: [], deps: [] },
+    rust_bun_uv: { tools: [], deps: [] },
+    self_updating: { tools: [], deps: [] },
+  },
+}
+
+/** The exact batch text buildRecommendedCommands() must produce for COMMAND_REPORT. */
+const BATCH_COMMANDS = [
+  '# Homebrew · alpha-rec（升级建议 · 建议更新；本插件不执行，仅供人工核对）',
+  'brew upgrade alpha-rec',
+].join('\n')
+
 const MALFORMED_REPORT = {
   managers: { homebrew: { tools: null, deps: 'nope' }, npm_global: 7 },
   skipped: 42,
@@ -246,7 +286,10 @@ function visibleToolNames(container) {
 }
 
 function summaryButtons(container) {
+  // The toolbar is also a role=group full of aria-pressed chips (v2.15); the
+  // summary cards are the group buttons outside it.
   return [...container.querySelectorAll('[role="group"] button')]
+    .filter((button) => button.closest('[data-dsh-cli-doctor-toolbar]') === null)
 }
 
 function summaryButton(container, label) {
@@ -363,6 +406,58 @@ async function click(element) {
 
 const DIAGNOSE_BUTTON = /一键诊断当前状态|重新诊断|诊断当前状态/
 
+/** Set the native value React's controlled input/select will observe. */
+function setNativeValue(element, value) {
+  const prototype = element instanceof window.HTMLSelectElement
+    ? window.HTMLSelectElement.prototype
+    : window.HTMLInputElement.prototype
+  const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set
+  if (setter) setter.call(element, value)
+}
+
+async function typeInto(input, value) {
+  await act(async () => {
+    setNativeValue(input, value)
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+}
+
+async function chooseOption(select, value) {
+  await act(async () => {
+    // A <select> is not value-tracked like an input: assigning the value and
+    // bubbling a change event is the native path React's onChange observes.
+    select.value = value
+    select.dispatchEvent(new window.Event('change', { bubbles: true }))
+  })
+}
+
+async function pressKey(target, key) {
+  await act(async () => {
+    target.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  })
+}
+
+async function waitMs(ms) {
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)) })
+}
+
+function toolRows(container) {
+  return [...container.querySelectorAll('[data-dsh-cli-doctor-row="工具"]')]
+}
+
+function depRows(container) {
+  return [...container.querySelectorAll('[data-dsh-cli-doctor-row="依赖"]')]
+}
+
+function rowNames(container) {
+  return toolRows(container).map((row) => row.querySelector('h4')?.textContent?.trim() ?? '')
+}
+
+function toolbarButton(container, pattern) {
+  const toolbar = container.querySelector('[data-dsh-cli-doctor-toolbar]')
+  return toolbar ? [...toolbar.querySelectorAll('button')].find((button) => pattern.test(button.textContent ?? '')) : undefined
+}
+
 function assertUi1Layout(container, phaseLabel) {
   const rootEl = container.querySelector('[data-dsh-cli-doctor]')
   const scrollEl = container.querySelector('[data-dsh-cli-doctor-scroll]')
@@ -419,7 +514,7 @@ try {
   /* ============ 1. first paint + v2 mount boot order (autoCheck off) ====== */
   section('1. first paint: health -> snapshot, no POST when autoCheck=false')
   resetRoutes()
-  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
   route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
     ok: true,
     snapshot: null,
@@ -442,12 +537,12 @@ try {
 
   let ui = assertUi1Layout(panel.container, 'first paint')
   truthy('first paint renders the empty-state inside the scroll container', ui.scrollEl !== null && (ui.scrollEl.textContent ?? '').trim().length > 0, ui.scrollEl?.textContent ?? '')
-  truthy('first paint shows the plugin version', panel.container.textContent.includes('0.3.0'), panel.container.textContent.slice(0, 200))
+  truthy('first paint shows the plugin version', panel.container.textContent.includes('0.4.0'), panel.container.textContent.slice(0, 200))
 
   /* ============ 2. auto check exactly once + remount keeps state ========= */
   section('2. autoCheck=true triggers exactly one auto run; remount does not repeat it')
   resetRoutes()
-  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
   route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
     ok: true,
     snapshot: null,
@@ -491,7 +586,7 @@ try {
   /* ============ 3. restored snapshot renders immediately, no POST ======== */
   section('3. snapshot restore: report renders on mount without any POST')
   resetRoutes()
-  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
   route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
     ok: true,
     snapshot: {
@@ -518,7 +613,7 @@ try {
   /* ============ 4. stale snapshot triggers one auto check ================ */
   section('4. stale snapshot triggers one auto check and the fresh result wins')
   resetRoutes()
-  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
   route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
     ok: true,
     snapshot: {
@@ -561,7 +656,7 @@ try {
   /* ============ 5. manual loading state and double-click guard ============ */
   section('5. manual diagnosis: loading state and double-click guard')
   resetRoutes()
-  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
   route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, { ok: true, snapshot: null, busy: false, cache: { ttlMs: TTL_MS, autoCheck: false } }))
   let releaseManual = null
   route('POST', '/api/cli-doctor/check', () => new Promise((resolve) => {
@@ -597,6 +692,13 @@ try {
 
   /* ============ 6. full report rendering (v1 coverage + v2 semantics) ===== */
   section('6. full report rendering: v1 coverage + v2 dependency semantics')
+  // v2.15 defaults to compact rows; expand them so the detail-only copy
+  // (commands, impact rows) is on screen for the v1 coverage below.
+  for (const expand of [...panel.container.querySelectorAll('[data-dsh-cli-doctor-row] button')]
+    .filter((button) => /^展开$/.test(button.textContent ?? ''))) {
+    await click(expand)
+  }
+  await settle()
   const text = panel.container.textContent
   const ORDER = ['Homebrew', 'npm 全局', 'Python / pip', 'Rust / Bun / uv', '独立更新工具']
   for (const title of ORDER) {
@@ -647,7 +749,7 @@ try {
 
   section('6b. copy report + summary-card filter (v2.8)')
   resetRoutes()
-  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
   route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
     ok: true,
     snapshot: {
@@ -765,7 +867,7 @@ try {
   /* ============ 6c. empty filter result offers a clear action =========== */
   section('6c. empty filter result offers a clear action')
   resetRoutes()
-  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
   const STEADY_ONLY = {
     generated_at: '2026-11-06T00:00:00.000Z',
     scope: '本机 CLI 工具与依赖包版本现状（只读检查）',
@@ -800,7 +902,7 @@ try {
   /* ============ 6d. clipboard failure falls back to a textarea ========== */
   section('6d. clipboard failure falls back to a read-only textarea')
   resetRoutes()
-  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
   route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
     ok: true,
     snapshot: { checkedAt: new Date().toISOString(), mode: 'full', elapsedMs: 1234, ageMs: 0, stale: false, summary: summaryOf(GOOD_REPORT), report: GOOD_REPORT },
@@ -827,7 +929,7 @@ try {
   /* ============ 6e. unavailable clipboard falls back too ================ */
   section('6e. unavailable clipboard falls back too')
   resetRoutes()
-  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
   route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
     ok: true,
     snapshot: { checkedAt: new Date().toISOString(), mode: 'full', elapsedMs: 1234, ageMs: 0, stale: false, summary: summaryOf(GOOD_REPORT), report: GOOD_REPORT },
@@ -854,7 +956,7 @@ try {
   /* ============ 6f. degraded visibility (v2.9) ========================= */
   section('6f. degraded visibility: banner, block marks, risk annotation, skipped dedupe')
   resetRoutes()
-  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
   route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
     ok: true,
     snapshot: {
@@ -900,7 +1002,7 @@ try {
   /* ============ 6g. degradedRun notice (v2.9) ============================ */
   section('6g. degradedRun: the protected healthy snapshot shows a notice')
   resetRoutes()
-  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
   route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
     ok: true,
     snapshot: {
@@ -929,7 +1031,7 @@ try {
   /* ============ 6h. degraded tolerance (v2.9) =========================== */
   section('6h. degraded payload tolerance')
   resetRoutes()
-  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
   route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
     ok: true,
     snapshot: {
@@ -955,7 +1057,7 @@ try {
   await panel.unmount()
 
   resetRoutes()
-  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
   route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
     ok: true,
     snapshot: {
@@ -978,10 +1080,322 @@ try {
   eq('a non-array degraded summary renders no banner', null, panel.container.querySelector('[data-dsh-cli-doctor-degraded]'))
   await panel.unmount()
 
+
+  /* ============ 6i. toolbar: search/filter/sort/density/expand (v2.15) === */
+  section('6i. toolbar: debounced search, / focus, Esc clear, filters, sort, density, expand memory')
+  resetRoutes()
+  const TOOLBAR_CHECKED_AT = new Date(Date.now() - 60 * 1000).toISOString()
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
+  route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
+    ok: true,
+    snapshot: {
+      checkedAt: TOOLBAR_CHECKED_AT,
+      mode: 'full',
+      elapsedMs: 1234,
+      ageMs: 60 * 1000,
+      stale: false,
+      summary: { ...summaryOf(GOOD_REPORT), checkedAt: TOOLBAR_CHECKED_AT },
+      report: GOOD_REPORT,
+    },
+    busy: false,
+    cache: { ttlMs: TTL_MS, autoCheck: false },
+    degradedRun: null,
+  }))
+  route('GET', '/api/cli-doctor/history', () => jsonResponse(200, {
+    ok: true,
+    entries: [{ checkedAt: TOOLBAR_CHECKED_AT, mode: 'full', elapsedMs: 1234, summary: summaryOf(GOOD_REPORT) }],
+  }))
+  moduleA = loadBundleModule()
+  panel = await mountPanel(moduleA)
+  await settle()
+  const toolbar = panel.container.querySelector('[data-dsh-cli-doctor-toolbar]')
+  truthy('the toolbar is always present under the summary', toolbar !== null, panel.container.textContent.slice(0, 300))
+  eq('all tool rows render before filtering', 5, toolRows(panel.container).length)
+  eq('the dependency layer renders in compact mode', 3, depRows(panel.container).length)
+
+  const searchInput = panel.container.querySelector('[data-dsh-cli-doctor-search]')
+  truthy('the toolbar owns a search input', searchInput !== null)
+  await typeInto(searchInput, 'typescript')
+  eq('search is debounced: no filtering on the first input event', 5, toolRows(panel.container).length)
+  await waitMs(220)
+  eq('search filters after the 150 ms debounce', 1, toolRows(panel.container).length)
+  truthy('the remaining row is the matched tool', rowNames(panel.container).includes('typescript'), rowNames(panel.container).join(','))
+  eq('the committed search value is mirrored on the toolbar', 'typescript',
+    panel.container.querySelector('[data-dsh-cli-doctor-search-value]')?.getAttribute('data-dsh-cli-doctor-search-value'))
+
+  await pressKey(searchInput, 'Escape')
+  await waitMs(220)
+  eq('Esc clears the search input', '', searchInput.value)
+  eq('Esc restores every row', 5, toolRows(panel.container).length)
+
+  await pressKey(window.document.body, '/')
+  eq('/ focuses the toolbar search', true, window.document.activeElement === searchInput)
+
+  await click(toolbarButton(panel.container, /^Python \/ pip$/))
+  eq('the ecosystem chip narrows to that ecosystem', 1, toolRows(panel.container).length)
+  truthy('the ecosystem chip reports aria-pressed', toolbarButton(panel.container, /^Python \/ pip$/)?.getAttribute('aria-pressed') === 'true')
+  await click(toolbarButton(panel.container, /^Python \/ pip$/))
+  eq('toggling the ecosystem chip again restores the rows', 5, toolRows(panel.container).length)
+
+  await click(toolbarButton(panel.container, /^有可用更新$/))
+  eq('the status chip keeps only matching rows', 4, toolRows(panel.container).length)
+  await click(toolbarButton(panel.container, /^有可用更新$/))
+
+  await click(toolbarButton(panel.container, /^依赖层$/))
+  eq('the dependency-layer toggle hides dependency rows', 0, depRows(panel.container).length)
+  await click(toolbarButton(panel.container, /^依赖层$/))
+  eq('toggling the dependency layer back restores dependency rows', 3, depRows(panel.container).length)
+
+  const sortSelect = panel.container.querySelector('[data-dsh-cli-doctor-toolbar] select')
+  truthy('the toolbar offers a sort select', sortSelect !== null)
+  await chooseOption(sortSelect, 'name')
+  await settle()
+  eq('the sort select reflects the name mode', 'name', sortSelect.value)
+  eq('the sort mode lands in the module store', 'name', moduleA.store.getState().sortBy)
+  await chooseOption(sortSelect, 'severity')
+  await settle()
+  eq('the sort select reflects the severity mode', 'severity', sortSelect.value)
+
+  const firstRow = toolRows(panel.container)[0]
+  truthy('compact rows carry the ~48 px row height', /min-height:\s*48px/.test(firstRow?.getAttribute('style') ?? ''), firstRow?.getAttribute('style') ?? '')
+  const expandButton = findButton(firstRow, /^展开$/)
+  await click(expandButton)
+  eq('expanding a compact row reveals its detail block', 1, panel.container.querySelectorAll('[data-dsh-cli-doctor-detail]').length)
+  await panel.unmount()
+
+  // Density + expanded set live in the module store: a remount keeps them.
+  panel = await mountPanel(moduleA)
+  await settle()
+  eq('the expanded row survives a remount', 1, panel.container.querySelectorAll('[data-dsh-cli-doctor-detail]').length)
+  await click(toolbarButton(panel.container, /^标准$/))
+  eq('standard density replaces compact rows with cards', 0, toolRows(panel.container).length)
+  truthy('standard density still renders the tools', panel.container.textContent.includes('ripgrep'))
+  await click(toolbarButton(panel.container, /^紧凑$/))
+  eq('compact density restores the compact rows', 5, toolRows(panel.container).length)
+  await panel.unmount()
+  moduleA.store.resetStore()
+
+  /* ============ 6j. command copy: row + batch only-recommended (v2.15) === */
+  section('6j. command copy: row command + batch limited to recommended entries')
+  resetRoutes()
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
+  route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
+    ok: true,
+    snapshot: {
+      checkedAt: TOOLBAR_CHECKED_AT,
+      mode: 'full',
+      elapsedMs: 1234,
+      ageMs: 60 * 1000,
+      stale: false,
+      summary: { ...summaryOf(COMMAND_REPORT), checkedAt: TOOLBAR_CHECKED_AT },
+      report: COMMAND_REPORT,
+    },
+    busy: false,
+    cache: { ttlMs: TTL_MS, autoCheck: false },
+    degradedRun: null,
+  }))
+  route('GET', '/api/cli-doctor/history', () => jsonResponse(200, {
+    ok: true,
+    entries: [{ checkedAt: TOOLBAR_CHECKED_AT, mode: 'full', elapsedMs: 1234, summary: summaryOf(COMMAND_REPORT) }],
+  }))
+  moduleA = loadBundleModule()
+  panel = await mountPanel(moduleA)
+  await settle()
+  const alphaRow = toolRows(panel.container).find((row) => (row.textContent ?? '').includes('alpha-rec'))
+  truthy('the recommended row is rendered', alphaRow !== undefined)
+  clipboardCaptured = null
+  await click(findButton(alphaRow, /^复制命令$/))
+  eq('row 「复制命令」 copies exactly the upgrade command', 'brew upgrade alpha-rec', clipboardCaptured)
+  truthy('row copy reports success', (panel.container.textContent ?? '').includes('已复制'), panel.container.textContent?.slice(0, 300))
+  const blockedRow = toolRows(panel.container).find((row) => (row.textContent ?? '').includes('beta-blocked'))
+  truthy('the blocked row renders', blockedRow !== undefined)
+  eq('a blocked row offers no copy command', undefined, findButton(blockedRow, /^复制命令$/))
+
+  clipboardCaptured = null
+  await click(toolbarButton(panel.container, /^复制全部建议命令$/))
+  eq('batch copy contains only the recommended command with its source comment', BATCH_COMMANDS, clipboardCaptured)
+  truthy('batch copy excludes the blocked command', !String(clipboardCaptured).includes('beta-blocked'), String(clipboardCaptured))
+  truthy('batch copy excludes the review command', !String(clipboardCaptured).includes('gamma-review'), String(clipboardCaptured))
+  // Sorting is per ecosystem block; COMMAND_REPORT's homebrew block has four
+  // tools, so both sort modes are observable in DOM order.
+  const commandSort = panel.container.querySelector('[data-dsh-cli-doctor-toolbar] select')
+  await chooseOption(commandSort, 'severity')
+  await settle()
+  eq('severity sort puts the blocked tool first', 'beta-blocked', rowNames(panel.container)[0])
+  await chooseOption(commandSort, 'name')
+  await settle()
+  eq('name sort puts the alphabetically first tool first', 'alpha-rec', rowNames(panel.container)[0])
+  await panel.unmount()
+  moduleA.store.resetStore()
+
+  /* ============ 6k. history diff: 与上次相比 (v2.15) ====================== */
+  section('6k. history diff: 与上次相比 shows new updates / resolved / new conflicts')
+  resetRoutes()
+  const PREV_CHECKED_AT = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
+  route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
+    ok: true,
+    snapshot: {
+      checkedAt: TOOLBAR_CHECKED_AT,
+      mode: 'full',
+      elapsedMs: 1234,
+      ageMs: 60 * 1000,
+      stale: false,
+      summary: { ...summaryOf(GOOD_REPORT), checkedAt: TOOLBAR_CHECKED_AT },
+      report: GOOD_REPORT,
+    },
+    busy: false,
+    cache: { ttlMs: TTL_MS, autoCheck: false },
+    degradedRun: null,
+  }))
+  route('GET', '/api/cli-doctor/history', () => jsonResponse(200, {
+    ok: true,
+    entries: [
+      { checkedAt: TOOLBAR_CHECKED_AT, mode: 'full', elapsedMs: 1234, summary: { updateCount: 4, conflictCount: 1 } },
+      { checkedAt: PREV_CHECKED_AT, mode: 'full', elapsedMs: 1200, summary: { updateCount: 2, conflictCount: 0 } },
+    ],
+  }))
+  moduleA = loadBundleModule()
+  panel = await mountPanel(moduleA)
+  await settle()
+  const diff = panel.container.querySelector('[data-dsh-cli-doctor-diff]')
+  truthy('a previous history entry renders the diff block', diff !== null, panel.container.textContent.slice(0, 400))
+  truthy('the diff names the comparison', (diff?.textContent ?? '').includes('与上次相比'), diff?.textContent ?? '')
+  truthy('the diff reports newly available updates', (diff?.textContent ?? '').includes('新增可更新 2'), diff?.textContent ?? '')
+  truthy('the diff reports the new dependency conflict', (diff?.textContent ?? '').includes('新增依赖冲突 1'), diff?.textContent ?? '')
+  eq('the diff is a single status block', 1, panel.container.querySelectorAll('[data-dsh-cli-doctor-diff]').length)
+  truthy('the diff fetch asks for two entries', calls.some((call) => call.path.startsWith('/api/cli-doctor/history?limit=2')), JSON.stringify(calls.slice(-4)))
+  await panel.unmount()
+  moduleA.store.resetStore()
+
+  // Without a previous record the block stays hidden. Re-register the whole
+  // route table: `route()` appends, and the old two-entry handler would win.
+  resetRoutes()
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
+  route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
+    ok: true,
+    snapshot: {
+      checkedAt: TOOLBAR_CHECKED_AT,
+      mode: 'full',
+      elapsedMs: 1234,
+      ageMs: 60 * 1000,
+      stale: false,
+      summary: { ...summaryOf(GOOD_REPORT), checkedAt: TOOLBAR_CHECKED_AT },
+      report: GOOD_REPORT,
+    },
+    busy: false,
+    cache: { ttlMs: TTL_MS, autoCheck: false },
+    degradedRun: null,
+  }))
+  route('GET', '/api/cli-doctor/history', () => jsonResponse(200, {
+    ok: true,
+    entries: [{ checkedAt: TOOLBAR_CHECKED_AT, mode: 'full', elapsedMs: 1234, summary: summaryOf(GOOD_REPORT) }],
+  }))
+  panel = await mountPanel(moduleA)
+  await settle()
+  truthy('a single history entry hides the diff block', panel.container.querySelector('[data-dsh-cli-doctor-diff]') === null, panel.container.textContent.slice(0, 300))
+  await panel.unmount()
+  moduleA.store.resetStore()
+
+  /* ============ 6l. fast entry (v2.15 / N7) ============================== */
+  section('6l. fast entry: POST ?mode=fast&force=1 + explicit mode caveat')
+  resetRoutes()
+  const FAST_CHECKED_AT = new Date().toISOString()
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
+  route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
+    ok: true,
+    snapshot: {
+      checkedAt: TOOLBAR_CHECKED_AT,
+      mode: 'full',
+      elapsedMs: 1234,
+      ageMs: 60 * 1000,
+      stale: false,
+      summary: { ...summaryOf(GOOD_REPORT), checkedAt: TOOLBAR_CHECKED_AT },
+      report: GOOD_REPORT,
+    },
+    busy: false,
+    cache: { ttlMs: TTL_MS, autoCheck: false },
+    degradedRun: null,
+  }))
+  route('GET', '/api/cli-doctor/history', () => jsonResponse(200, { ok: true, entries: [] }))
+  route('POST', '/api/cli-doctor/check', () => jsonResponse(200, {
+    ok: true,
+    report: GOOD_REPORT,
+    checkedAt: FAST_CHECKED_AT,
+    mode: 'fast',
+    elapsedMs: 900,
+    cache: 'fresh',
+    shared: false,
+  }))
+  moduleA = loadBundleModule()
+  panel = await mountPanel(moduleA)
+  await settle()
+  await click(toolbarButton(panel.container, /^快速检查（不联网比对版本）$/))
+  await settle()
+  const fastCall = calls.find((call) => call.method === 'POST' && call.path.startsWith('/api/cli-doctor/check'))
+  truthy('the fast entry posts a fast check', Boolean(fastCall), JSON.stringify(calls))
+  truthy('the fast entry forces a fresh run', /[?&]force=1/.test(fastCall?.path ?? ''), fastCall?.path ?? '')
+  eq('the fast entry requests fast mode', true, /[?&]mode=fast/.test(fastCall?.path ?? ''))
+  truthy('the fast result shows the mode caveat',
+    (panel.container.textContent ?? '').includes('快速档：npm 全局 / Python / Rust / Bun / uv 未比对最新版本，本结果不能作为升级结论。'),
+    panel.container.textContent?.slice(0, 400))
+  truthy('the fast result is labelled with its mode', (panel.container.textContent ?? '').includes('快速档'), panel.container.textContent?.slice(0, 300))
+  await panel.unmount()
+  moduleA.store.resetStore()
+
+  /* ============ 6m. locale en output (v2.17) ============================= */
+  section('6m. locale: the active English dictionary renders English UI')
+  resetRoutes()
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
+  route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
+    ok: true,
+    snapshot: {
+      checkedAt: TOOLBAR_CHECKED_AT,
+      mode: 'fast',
+      elapsedMs: 1234,
+      ageMs: 60 * 1000,
+      stale: false,
+      summary: { ...summaryOf(GOOD_REPORT, 'fast'), checkedAt: TOOLBAR_CHECKED_AT },
+      report: GOOD_REPORT,
+    },
+    busy: false,
+    cache: { ttlMs: TTL_MS, autoCheck: false },
+    degradedRun: null,
+  }))
+  route('GET', '/api/cli-doctor/history', () => jsonResponse(200, { ok: true, entries: [] }))
+  moduleA = loadBundleModule()
+  moduleA.setLocaleRuntime({ translate: moduleA.createTranslate(moduleA.EN), face: null })
+  panel = await mountPanel(moduleA)
+  await settle()
+  const enText = panel.container.textContent ?? ''
+  for (const [label, expected] of [
+    ['summary counter', moduleA.EN['summary.toolCount']],
+    ['batch-command button', moduleA.EN['panel.toolbar.copyAll']],
+    ['fast entry button', moduleA.EN['panel.toolbar.fast']],
+    ['fast caveat', moduleA.EN['mode.caveat.fast']],
+  ]) {
+    truthy(`English UI carries the ${label}`, enText.includes(expected), `looked for ${JSON.stringify(expected)}`)
+  }
+  eq('English UI carries the toolbar search placeholder',
+    moduleA.EN['panel.toolbar.searchPlaceholder'],
+    panel.container.querySelector('[data-dsh-cli-doctor-search]')?.getAttribute('placeholder'))
+  truthy('English UI shows no Chinese summary label', !enText.includes('已发现工具'), enText.slice(0, 300))
+  truthy('English UI keeps the read-only footer', enText.includes('never runs') || enText.includes('read-only'), enText.slice(-300))
+  await panel.unmount()
+  moduleA.resetLocaleRuntime()
+  moduleA.store.resetStore()
+
+  // Without a locale runtime the built-in Chinese copy is the fallback.
+  panel = await mountPanel(moduleA)
+  await settle()
+  truthy('the no-locale fallback renders the Chinese summary label', (panel.container.textContent ?? '').includes('已发现工具'), panel.container.textContent?.slice(0, 300))
+  await panel.unmount()
+  moduleA.store.resetStore()
+
   /* ============ 7. cancel =============================================== */
   section('7. cancel: POST /check/cancel + cancelled failure copy')
   resetRoutes()
-  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
   route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, { ok: true, snapshot: null, busy: false, cache: { ttlMs: TTL_MS, autoCheck: false } }))
   let releaseCancelled = null
   route('POST', '/api/cli-doctor/check', () => new Promise((resolve) => {
@@ -1010,7 +1424,7 @@ try {
   /* ============ 8. hostile payloads ===================================== */
   section('8. hostile payloads never crash the panel')
   resetRoutes()
-  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
   route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, { ok: true, snapshot: null, busy: false, cache: { ttlMs: TTL_MS, autoCheck: false } }))
   route('POST', '/api/cli-doctor/check', () => jsonResponse(200, { ok: true, report: null, checkedAt: new Date().toISOString(), mode: 'full', elapsedMs: 1, cache: 'fresh', shared: false }))
   moduleA = loadBundleModule()
@@ -1023,7 +1437,7 @@ try {
   await panel.unmount()
 
   resetRoutes()
-  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
   route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, { ok: true, snapshot: null, busy: false, cache: { ttlMs: TTL_MS, autoCheck: false } }))
   route('POST', '/api/cli-doctor/check', () => jsonResponse(200, { ok: true, report: MALFORMED_REPORT, checkedAt: new Date().toISOString(), mode: 'full', elapsedMs: 1, cache: 'fresh', shared: false }))
   moduleA = loadBundleModule()
@@ -1037,7 +1451,7 @@ try {
   await panel.unmount()
 
   resetRoutes()
-  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
   route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, { ok: true, snapshot: null, busy: false, cache: { ttlMs: TTL_MS, autoCheck: false } }))
   route('POST', '/api/cli-doctor/check', () => jsonResponse(500, { ok: false, error: 'exit-1' }))
   moduleA = loadBundleModule()
@@ -1066,7 +1480,7 @@ try {
   /* ============ 9. fast mode labelling ================================== */
   section('9. fast-mode results are labelled')
   resetRoutes()
-  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.4.0', busy: false }))
   route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, { ok: true, snapshot: null, busy: false, cache: { ttlMs: TTL_MS, autoCheck: false } }))
   route('POST', '/api/cli-doctor/check', () => jsonResponse(200, {
     ok: true,

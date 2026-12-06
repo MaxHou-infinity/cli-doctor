@@ -8,8 +8,10 @@
   **v2 第一批集成验证见 §7（task-7，9/9 阶段 ALL STAGES PASSED）**，
   **v2 第二批-1（复制报告 + 汇总卡片筛选）集成验证见 §8（task-9，9/9 阶段 ALL STAGES PASSED）**。
   **M1–M4（降级可见性 / 快速失败 / 展示元数据）集成验证见 §9（task-13，rc.5，9/9 阶段 ALL STAGES PASSED）**。
-  原始证据另见 `.review/v0.3.0-verification.md`、`.review/v0.3.0-batch2-verification.md`
-  与 `.review/m1-m4-verification.md`。
+  **N1–N7（Agent 只读工具 / 徽标与通知 / 面板工具栏 / locale / Config schema）第二批集成验证见 §10
+  （task-18，rc.5，0.4.0，9/9 阶段 ALL STAGES PASSED）**。
+  原始证据另见 `.review/v0.3.0-verification.md`、`.review/v0.3.0-batch2-verification.md`、
+  `.review/m1-m4-verification.md` 与 `.review/n1-n7-verification.md`。
 - 记录中的本机仓库路径已脱敏为 `<repo>`，其余输出与命令保持原样
 - 隔离环境：`DSH_HOME=<repo>/.dsh-test`（工作区内，gitignore）
   - **全程未写 `~/.dsh`**：脚本会忽略从 shell 继承的 `DSH_HOME`，并对 `E2E_DSH_HOME` 做「必须在仓库内」的硬围栏
@@ -659,3 +661,90 @@ browser `.dsh-test/e2e-20261206-202549/`。
 - 未验证：① `checkTimeoutMs` 超时分支未端到端复现（单测覆盖）；② SIGKILL 升级未单独观测；
   ③ desktop GUI 视觉/剪贴板人工验收不在本任务内；④ 目录 PR 提交前需复核 npm registry 版本映射并获得
   用户批准；⑤ rc.1→rc.5 升级指南未独立复核，结论仅基于「在 rc.5 上端到端跑通」。
+
+---
+
+## 10. N1–N7 第二批集成验证结果（task-18，2026-12-06 21:07–21:26，DSH 0.2.2-rc.5，0.4.0）
+
+验证对象：N1（§v2.13 Agent 只读工具 + prompt 摘要）、N2（§v2.14 侧栏徽标）、N3+N7（§v2.15 面板
+工具栏/紧凑行/命令复制/历史 diff/fast 入口）、N4（§v2.16 完成通知）、N5（§v2.17 locale 化）、
+N6（§v2.18 Config schema + 配置页），以及四处版本号联动到 **0.4.0**。
+环境：macOS 27.2 / Node v26.8.1 / **PATH `dsh 0.2.2-rc.5` + Desktop 运行时 `0.2.2-rc.5`**；
+`DSH_HOME=<repo>/.dsh-test`，未写 `~/.dsh`。
+
+### 10.1 结论
+
+**9/9 阶段 `ALL STAGES PASSED`，`RUN_ALL_EXIT=0`；1270 条阶段级断言全通过**（+1 显式 unverified：
+超时分支）；`npm test` **254/254**（host 83 / client 134 / client-shell 27 / parity 10）；
+`EXPECTED_CLIENT_SHA256` 更新为 `5889d9dfe9bb3de5…`（build-repro unverified 0）；
+`check-versions` 四处 0.4.0。**可交付；PR #2 可开（需用户批准）**；目录仍缺收录，
+`.review/catalog-pr-draft.md` 已更新到 0.4.0（未提交）。
+
+### 10.2 阶段结果
+
+命令：`cd dsh && bash test/e2e/run-all.sh --port 19390`
+主日志：`.dsh-test/e2e-20261206-212222/`（含 `run-all.console.log`）；
+子日志：build `.dsh-test/e2e-20261206-212232/`、e2e-api `.dsh-test/e2e-20261206-212233/`、
+failure-paths `.dsh-test/e2e-20261206-212453/`、browser `.dsh-test/e2e-20261206-212501/`。
+
+| # | 阶段 | 结果 | 断言（较 §9 增量） |
+|---|---|---|---|
+| 1 | build reproducibility | PASS | **26/26**（sha 更新；unverified 0） |
+| 2 | client bundle loader | PASS | **186/186**（+104：四席位、徽标/通知/配置页/locale、N1–N7 字符串） |
+| 3 | view contract | PASS | **405/405**（+71：搜索/排序/筛选/diff/en 字典与英文导出） |
+| 4 | panel behavior（jsdom） | PASS | **257/257**（+57：工具栏/紧凑行/命令复制/diff/fast/locale en） |
+| 5 | purity gate negative | PASS | 14/14 |
+| 6 | codex decoupling | PASS | **16/16**（+1：自包含改为 import-specifier 扫描，允许唯一动态 schemastery 探测） |
+| 7 | real DSH end-to-end | PASS | **344/344**（+27：host surfaces 103 + Config schema 投影 + capabilities） |
+| 8 | host failure paths | PASS | 20/20（+1 unverified：超时分支） |
+| 9 | real browser layout | PASS | 2/2（probe 25/25） |
+
+合计阶段级 **1270 条断言通过**（另含 host-surfaces 子 harness 103 条与 browser probe 25 条内部断言）。
+
+### 10.3 关键证据
+
+- **N1**：真实 Host 模块 + 假 Cordis 上下文注册 `cli_doctor_report`（参数仅 `includeDetails`，
+  `additionalProperties:false`；输出 schema 全字段）与 `cli-doctor.summary`（order 500）；无快照
+  `execute` 返回 hint、有快照返回计数/模式且 **spawn 计数不变**（只读不触发诊断）；过期提示、
+  ≤50 条 actionables、prompt 无快照空串且 ≤400 字符、无执行诱导；`/health.capabilities`
+  在真实 scratch server 上 `tool:true,prompt:true`，无 services 的假 ctx 为 `false` 且插件照常工作。
+- **N2**：徽标挂载时**一次** `GET /snapshot`（无 `full=1`）且 250 ms 后仍 1 次（零轮询）；
+  42/99+/`data-degraded`/`aria-hidden` 正确；无快照、stale、`updateCount=0` 均隐藏；store 完成检查后
+  联动更新；卸载后订阅释放。
+- **N3/N7**：搜索 150 ms 防抖 + `/` 聚焦 + `Esc` 清空；生态/状态/依赖层/只看可行动筛选、排序与
+  密度切换、展开记忆跨挂载保留；行内命令复制精确、批量复制**只含 recommended**；
+  `/history?limit=2` 驱动「与上次相比」三种变化、无上次记录隐藏；fast 入口发出
+  `POST /check?mode=fast&force=1` 并显示「快速档」+ caveat。
+- **N4**：`shell.overlay` 注册选项与组件正确；仅完成且可行动时出现，卡片
+  `data-window-drag-exclude="true"`、role=status、计数/查看看板/忽略正确，20 s 自动消失，
+  fast 不弹，查看看板调用 `layout.selectPanel('cli-doctor')`，dispose 清定时器。
+- **N5**：zh/en 字典 321 键完全对齐、无空值；可选 locale 服务注册 `cliDoctor` 两套字典 + bind；
+  en runtime 下面板/工具栏/caveat 全英文、无中文汇总标签，缺服务回退中文；English Markdown
+  与 `failureMessage` 正确且无中文固定句泄漏；`buildRecommendedCommands` 中英都只含 recommended。
+- **N6**：模块 `Config` 六键默认值 + 类型校验；`--dump-config-schema`（rc=1 仅平台无关 carrier
+  警告）投影出 cli-doctor Config schema 与默认值；无 schemastery 副本可加载（`Config===undefined`、
+  `/health` 200）；普通依赖 `@deepseek-ai/schemastery ~3.19.0`、无 `@deepseek-ai/dsh*` peers；
+  配置页无 form 时只读说明（noForm、0 控件），有 form 时 6 字段 + 保存写入 atomic op/revision 且
+  「已保存」，`apply` 经 `ctx.configForms.get('cli-doctor')` 安装、ownerProps.form 可回退。
+
+### 10.4 本轮修复（e2e/断言问题，未改实现）
+
+第一轮全量（`.dsh-test/e2e-20261206-211940/`）2 阶段失败：① `codex-decouple` 的自包含 grep 使用了
+BSD grep 不支持的 `\s` 且不允许 §v2.18 唯一合法的动态 `import('@deepseek-ai/schemastery')` →
+改为 Node 扫描真实 import/require specifier（只放行动态 schemastery 探测，另加探测存在与无 dsh peers
+两条正向断言）；② `browser-layout-probe` 把工具栏 `aria-pressed` chip 误算成汇总卡（20≠5）且 Chrome
+SIGKILL 后 `ENOTEMPTY` 清理导致退出 1 → 汇总卡排除工具栏、profile 清理短暂重试、失败只告警。
+期间还修正：e2e-api 的 Config schema 定位（按六键形状而非 `$defs` 名）、loader form snapshot 稳定引用、
+汇总卡 helper 排除工具栏、排序按生态块内验证、`route()` 追加需重置、fast 入口需先有报告、
+placeholder 属性断言、focus 断言不得序列化 DOM 元素。未修改 `src/**`、`lib/**`、`bin/**`、
+`CONTRACT.md`、`cordis.patch.yml`、`bin/check.js`。
+
+### 10.5 护栏与未验证项
+
+- `git status --short` 仅预期改动；Codex 严格保护路径 0；`git diff --check` rc=0；四处版本 0.4.0；
+  sha 与 build-repro 默认一致；`~/.dsh` 自 marker 后 e2e 产物 0（新文件为本机 live GUI 会话数据）；
+  端口/进程无残留；`npm pack` 12 文件且不含 test/scripts。
+- 未验证：① `checkTimeoutMs` 超时分支（单测覆盖，e2e 1 条 unverified）；② SIGKILL 升级未单独观测；
+  ③ live Inspect `Config.listConfigs` 未直接调用（以 `--dump-config-schema` 同投影替代）；
+  ④ 真实 GUI 视觉/剪贴板人工验收、语言实时切换与通知像素位置未人工核对；⑤ npm 发布与 registry
+  版本映射未执行（目录 PR 需发布后提交并获用户批准）；⑥ rc.1→rc.5 升级指南未独立复核。

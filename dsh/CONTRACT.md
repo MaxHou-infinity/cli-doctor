@@ -342,3 +342,64 @@ operational_review }`。**渲染必须对未知字段/null 宽容**：任何字�
 - **本批次（M1–M4）**：v2.9 降级可见性 + 快照保护 + 阶段；v2.10 快速失败（上游 `bin/check.js` + 插件配置）；在 DSH **0.2.2-rc.5** 上重跑全量 e2e 并钉住 `EXPECTED_CLIENT_SHA256`；v2.11 展示元数据。
 - **明确不做**：后台定时检查（用户决定保持手动检查）；向第三方目录仓库提交 PR（需单独批准）。
 - **e2e 护栏调整**：`bin/` 从"严格保护"移到"共享评审"类别——允许改动，但必须同时满足：根 `npm test`（`node bin/check.js --no-update --fast`）exit 0、Codex smoke exit 0、`dsh/bin/**` 与 `bin/**` 字节一致，并打印 `git diff --stat -- bin` 供评审。
+
+## v2 增补二（2026-12-06，第二批 N1–N7）
+
+> 事实来源优先级：本节 > v2.9–v2.12 > v1 正文。平台 API 以 **DSH 0.2.2-rc.5 实测**（`cordis_inspect_query`）为准：
+> `tools.register(definition: ToolDefinition, options?) → disposer`（`ToolDefinition = ToolSchema{name,description,parameters} + output{schema,render,presentationMeta?} + execute(args, exec)`，保留名 `run_code`）；
+> `systemPrompt.section(section: PromptSection) → disposer`（`{name, order, text: string | (ctx) => string, interpolate?, complete?}`，同层重名抛错）；
+> client `locale.register(ns, locale, dict) → disposer` / `locale.bind(ns) → Translate` / `getSnapshot()+subscribe()`；`plugins.row.config`（keyed，key=`<包名>#<row id>`）。
+> 实现前必须用 `cordis_inspect_query` 复核；偏差先回报 Lead。
+
+### v2.13 Agent 只读工具 + prompt 摘要（N1）
+
+- Host 用**可选注入**：`ctx.inject(['tools'], c => c.effect(() => c.tools.register(toolDefinition())))`、`ctx.inject(['systemPrompt'], c => c.effect(() => c.systemPrompt.section({ name: 'cli-doctor.summary', order: <有限数>, text: () => summaryLine() })))`；服务缺失时静默不注册，并在 `/health.capabilities` 增 `tool` / `prompt` 布尔值。
+- 工具名 `cli_doctor_report`，**只读**：只读内存/落盘快照，**绝不触发诊断**（用户决定保持手动检查）。无快照或已过期时返回 `hint`，提示让用户在面板点「一键诊断」。
+  - `parameters`：JSON Schema 对象（`additionalProperties: false`），仅可选 `includeDetails: boolean`（是否附带可行动工具名列表，≤50 条）。
+  - `output.schema`：摘要形状（`available/checkedAt/ageMs/stale/mode/summary/degraded/degradedRun/hint`）。
+  - `render(args, value)` 返回文本 ContentBlock；`execute` 不得抛未捕获异常、不得 spawn 子进程、不得写盘。
+- prompt 摘要 ≤400 字符，含「上次检查时间 + 模式 + 五计数 + 依赖冲突/待核验 + 是否过期/降级」；无快照时返回空串（若装配对空串报错，则改为一行「CLI Doctor：暂无最近诊断」）。
+- 严禁出现"请运行/立即升级/交给 Agent 执行"类文本；工具描述必须写明只读与不执行升级。
+
+### v2.14 侧栏徽标（N2，仅徽标，无定时器）
+
+- 图标组件在 `sidebar.panellist` 行内自绘徽标：数据来自**一次性** `GET /snapshot`（**不带 `full=1`，只取摘要**，挂载时取一次，**禁止 setInterval/轮询**）+ 订阅 client store（面板完成检查后自动更新）。
+- 显示规则：无快照、`stale === true` 或 `summary.updateCount === 0` → **不显示**（避免 `0` 徽标噪声）；否则显示 `summary.updateCount`（>99 显示 `99+`）；`degradedCount > 0` 时仍显示但带 `data-degraded="true"`（样式用主题 token）。
+- `label` 保持静态 `CLI Doctor`；徽标为装饰性（`aria-hidden`），计数在面板标题区另有可读文本。
+- 不得注册任何定时器；dispose 时清理订阅。
+
+### v2.15 面板第二批（N3 + N7）
+
+- 工具栏（常驻、位于汇总区之下）：搜索（匹配 `name/current/latest/upgrade_cmd/note/impact.scope`，150 ms 防抖，`/` 聚焦、`Esc` 清空）、生态多选、状态多选（复用 `toolMatchesSummaryFilter` 与依赖层开关）、排序（严重度 / 名称）、「只看可行动」快捷、分组保持生态。
+- 紧凑行（默认，约 48 px）+ 按需展开详情；密度切换（紧凑 / 标准）；展开集合、筛选、排序、密度全部进 store（跨挂载保留）。
+- 命令复制：行内「复制命令」（仅 `showCommand` 成立时）与工具栏「复制全部建议命令」（**只含 `recommended`**，附来源注释）；复用 `clipboard.js` seam 与只读 `<textarea>` 降级。
+- 历史 diff：新增「与上次相比」区块（新增可更新 / 已解决 / 新增依赖冲突），用 `/history?limit=2` 或快照 + history 比较；无上次记录时隐藏。
+- fast 入口：工具栏「快速检查（不联网比对版本）」→ `POST /check?mode=fast&force=1`；结果必须显式标注 mode 与 caveat（复用 `modeLabel` / `modeCaveat`），且 fast 结果不得作为升级结论。
+- 保留 v1 §3.4 与 v2.3/v2.8/v2.9 全部渲染契约、唯一滚动容器、纯度（只 require `react` / `react/jsx-runtime`）。
+
+### v2.16 完成通知（N4）
+
+- 注册 `shell.overlay`（list/root）一个条目：仅在**用户手动或过期自动检查完成且存在可行动项**时出现；内容含计数、「查看看板」（切到面板并聚焦）、「忽略」；信息级 20 s 自动消失；默认 click-through，仅自身开启 pointer events。
+- **必须**在可见视口元素上声明 `data-window-drag-exclude`（含嵌套拖动行时用 `data-window-drag-controls`），遵循 0.2.2-rc.1 升级指南；dispose 时移除注册与定时器。
+- 不得在无检查完成事件时主动弹出；不得阻塞输入。
+
+### v2.17 UI 文案 locale 化（N5）
+
+- client `apply` 通过 `ctx.get('locale')` **可选**接入；注册命名空间 `cliDoctor` 的 `zh` 与 `en` 两套字典（untyped `register(ns, locale, dict)` 或 typed + module augmentation），`bind('cliDoctor')` 取 `t`；服务缺失时回退内置中文常量，**不得因缺服务而崩溃或空白**。
+- 所有可见 UI 文案（按钮、状态、汇总标签、建议与解释、错误、降级条、导出报告固定句）改为字典驱动；`view.js` / `report.js` 保持纯函数，文案通过可注入字典提供（默认 zh），测试可断言 en 输出。
+- check.js 产出的报告正文（`scope` / `note` / `operational_review`）仍为中文，不在本次范围。
+
+### v2.18 Config schema + 配置页（N6）
+
+- Host 用 **top-level await + 动态 import** 导出 `Config`（`@deepseek-ai/schemastery`）：`let Config; try { const z = (await import('@deepseek-ai/schemastery')).default; Config = z.object({...}) } catch { /* 保持 undefined */ }`。**import 失败时插件必须仍能加载**并退回 `resolveConfig`。
+- schema 只声明**已实现**的配置键（`autoCheck` / `staleAfterHours` / `keepHistory` / `checkTimeoutMs` / `pypiIndex` / `pipTimeoutMs` / `badge` / `notify` / `density` / `grouping` / `locale` / `ignore` 中实际落地者），默认值与 `resolveConfig` 一致。
+- `dsh/package.json` 增加普通 `dependencies: { "@deepseek-ai/schemastery": "~3.19.0" }`（**非 peer**，不触发 DSH peer 兼容闸门）；本地 `link:` 安装需在 `dsh/` 执行 `npm install`（写入 README）；e2e 必须覆盖「有 schemastery」与「无 schemastery」两条加载路径。
+- Client 注册 `plugins.row.config`（key `dsh-cli-doctor#cli-doctor`），用 `ctx.configForms.get('cli-doctor')` 读写，处理 `view: 'summary' | 'page'` 两种 ownerProps；无 schema 时显示只读说明，不崩。
+- 仍**不得**声明任何 `@deepseek-ai/dsh*` peerDependencies。
+
+### v2.19 第二批范围、版本与验收
+
+- 范围：N1（v2.13）、N2（v2.14）、N3+N7（v2.15）、N4（v2.16）、N5（v2.17）、N6（v2.18）。
+- **不做**：后台/定时检查（用户决定保持手动）；执行升级；"交给 Agent 执行"入口；`require` 任何 Harness Client 包（primitives 等）；抢占 `sidebar.toggle.badge`；虚拟化。
+- 版本：四处（`package.json` / `SKILL.md` / `plugin.json` / `dsh/package.json`）联动 bump 到 **0.4.0**，CHANGELOG 的「未发布（M1–M4）」段改为正式 `## 0.4.0` 并补 N1–N7 条目。
+- 验收：`cd dsh && npm run verify` 全绿；e2e 9/9（rc.5）；`codex-decouple` 全绿；`npm pack --dry-run` 清单含新增文件且不含 test/scripts；`EXPECTED_CLIENT_SHA256` 更新为最终产物。

@@ -19,7 +19,7 @@
  * @module dsh-cli-doctor/client/store
  */
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { cancelCheck, checkStatus, fetchHealth, fetchSnapshot, fetchStatus } from './api.js';
+import { cancelCheck, checkStatus, fetchHealth, fetchHistory, fetchSnapshot, fetchStatus } from './api.js';
 import { normalizeDegraded, normalizeDegradedRun } from './view.js';
 
 /** Fallback snapshot TTL until the Host reports its own `cache.ttlMs` (12 h). */
@@ -60,6 +60,18 @@ const INITIAL_STATE = {
   degraded: [],
   degradedCount: 0,
   degradedRun: null,
+  // Toolbar state (CONTRACT.md §v2.15). The search text stored here is the
+  // debounced/committed value; the panel owns the input buffer.
+  searchQuery: '',
+  ecosystems: [],
+  statuses: [],
+  includeDependencies: true,
+  sortBy: 'severity',
+  density: 'compact',
+  expandedKeys: [],
+  onlyActionable: false,
+  // Recent run summaries for the 「与上次相比」 diff (newest first, optional).
+  history: [],
 };
 
 let state = { ...INITIAL_STATE };
@@ -228,6 +240,7 @@ export function startRun(options = {}) {
         waitedMs: 0,
         startedAt: null,
       });
+      void refreshHistory(runGeneration);
       return state;
     } catch (error) {
       if (!isCurrent(runGeneration)) return state;
@@ -244,7 +257,7 @@ export function startRun(options = {}) {
           error: null,
           startedAt: null,
           waitedMs: 0,
-          notice: { id: Date.now(), kind: 'cancelled', text: '已取消' },
+          notice: { id: Date.now(), kind: 'cancelled', text: '已取消', detail: null },
         });
         return state;
       }
@@ -260,6 +273,11 @@ export function startRun(options = {}) {
           message: error && typeof error.message === 'string' && error.message ? error.message : String(error),
           code,
           status: error && isFiniteNumber(error.status) ? error.status : null,
+          // Machine fields the panel re-words for the active locale
+          // (CONTRACT.md §v2.17); `message` stays the built-in Chinese sentence.
+          hostCode: error && typeof error.hostCode === 'string' ? error.hostCode : null,
+          variant: error && typeof error.variant === 'string' ? error.variant : null,
+          detail: error && typeof error.detail === 'string' ? error.detail : null,
         },
       });
       return state;
@@ -290,6 +308,67 @@ export function setSummaryFilter(field) {
   return next;
 }
 
+/**
+ * Set the debounced toolbar search text (CONTRACT.md §v2.15).
+ *
+ * @param query - the committed query (anything; non-strings become '').
+ */
+export function setSearchQuery(query) {
+  setState({ searchQuery: typeof query === 'string' ? query : '' });
+}
+
+/** Toggle one ecosystem chip in the toolbar. */
+export function toggleEcosystem(key) {
+  if (typeof key !== 'string' || !key) return;
+  const next = state.ecosystems.includes(key)
+    ? state.ecosystems.filter((entry) => entry !== key)
+    : [...state.ecosystems, key];
+  setState({ ecosystems: next });
+}
+
+/** Toggle one status counter chip in the toolbar. */
+export function toggleStatus(field) {
+  if (typeof field !== 'string' || !field || field === 'toolCount') return;
+  const next = state.statuses.includes(field)
+    ? state.statuses.filter((entry) => entry !== field)
+    : [...state.statuses, field];
+  setState({ statuses: next });
+}
+
+/** Toggle the dependency-layer visibility. */
+export function toggleIncludeDependencies() {
+  setState({ includeDependencies: !state.includeDependencies });
+}
+
+/** Set the toolbar sort mode (`severity` or `name`). */
+export function setSortBy(sortBy) {
+  setState({ sortBy: sortBy === 'name' ? 'name' : 'severity' });
+}
+
+/** Set the row density (`compact` or `standard`). */
+export function setDensity(density) {
+  setState({ density: density === 'standard' ? 'standard' : 'compact' });
+}
+
+/** Toggle the expanded state of one compact row; the key is panel-computed. */
+export function toggleExpanded(key) {
+  if (typeof key !== 'string' || !key) return;
+  const next = state.expandedKeys.includes(key)
+    ? state.expandedKeys.filter((entry) => entry !== key)
+    : [...state.expandedKeys, key];
+  setState({ expandedKeys: next });
+}
+
+/** Set the 「只看可行动」 shortcut. */
+export function setOnlyActionable(value) {
+  setState({ onlyActionable: value === true });
+}
+
+/** Clear the toolbar text/ecosystem/status/actionable filters (not density/sort). */
+export function clearToolbarFilters() {
+  setState({ searchQuery: '', ecosystems: [], statuses: [], onlyActionable: false });
+}
+
 /** Run a diagnosis on explicit user request (full mode, cache bypassed). */
 export function runCheck(options = {}) {
   return startRun({ reason: 'manual', mode: 'full', force: 1, ...options });
@@ -318,16 +397,32 @@ export async function cancelCurrentCheck() {
     return true;
   } catch (error) {
     if (!isCurrent(cancelGeneration)) return false;
+    const detail = error && typeof error.message === 'string' && error.message ? error.message : String(error);
     setState({
       cancelling: false,
       notice: {
         id: Date.now(),
         kind: 'error',
-        text: `取消失败：${error && typeof error.message === 'string' && error.message ? error.message : String(error)}`,
+        text: `取消失败：${detail}`,
+        detail,
       },
     });
     return false;
   }
+}
+
+/**
+ * Refresh the recent run summaries for the 「与上次相比」 diff.
+ *
+ * Fire-and-forget: failures keep the last known history and never surface as
+ * panel errors.
+ *
+ * @param gen - the store generation that requested the refresh.
+ */
+async function refreshHistory(gen) {
+  const payload = await fetchHistory({ limit: 2 });
+  if (!isCurrent(gen)) return;
+  if (payload) setState({ history: payload.entries });
 }
 
 /**
@@ -373,11 +468,16 @@ async function runBootstrap(gen) {
   if (!health && !payload) {
     setState({
       bootError: {
+        code: 'boot',
         message: '未能连接诊断服务（Host 半体可能未加载或版本过旧）。',
       },
     });
     return state;
   }
+
+  // The history diff is optional: a Host without /history simply has no
+  // previous record and the panel hides the section (CONTRACT.md §v2.15).
+  void refreshHistory(gen);
 
   if (snapshot && snapshot.report && typeof snapshot.report === 'object' && !state.report) {
     const checkedAt = typeof snapshot.checkedAt === 'string' && snapshot.checkedAt ? snapshot.checkedAt : null;

@@ -2,9 +2,23 @@
 
 从 0.2.0 起，Agent Skill、CLI 和 Codex 侧栏插件采用同一版本号，分别记录在 `SKILL.md`、`package.json` 和 `plugin.json` 中。DSH 侧栏插件（`dsh/`）同样按仓库统一版本号发布。
 
-## 未发布（M1–M4）
+## 0.4.0
 
-本批为 DSH 侧栏插件的诊断可信度与运行时分发改进；版本号**不**在本批 bump（保持 0.3.0，0.4.0 在下一批统一升级）。CLI 与 Codex 侧栏插件的行为随上游共享检查器同步改善，版本记录同此段。
+DSH 侧栏插件第二批（N1–N7）与第一批收尾（M1–M4）合并发布；四个版本号（根 `package.json` / `SKILL.md` / `plugin.json` / `dsh/package.json`）统一为 **0.4.0**。CLI 与 Codex 侧栏插件的行为随上游共享检查器同步改善，版本记录同此段。
+
+### 第二批（N1–N7）
+
+- **Agent 只读工具（N1）**：Host 以可选注入注册 `cli_doctor_report`（只读摘要：`available/checkedAt/ageMs/stale/mode/summary/degraded/degradedRun/hint`，可选 `includeDetails` 附带 ≤50 条可行动工具名）。工具**绝不触发诊断、不写盘、不 spawn、不执行升级**；无快照/过期时返回 `hint` 请在面板点「一键诊断」。同时注册 `systemPrompt` 摘要段 `cli-doctor.summary`（order 500，≤400 字符，无快照为空串）；`/health.capabilities` 增 `tool`/`prompt`。服务缺失时静默不注册，`apply` 照常加载。
+- **侧栏徽标（N2）**：`sidebar.panellist` 行内自绘徽标，挂载时**一次性** `GET /snapshot`（`full:false`，不拉 150 KB 报告）并订阅模块 store；无快照/过期/`updateCount === 0` 不显示，>99 显示 `99+`，降级时仍显示并带 `data-degraded="true"`；`label` 保持静态 `CLI Doctor`，徽标 `aria-hidden`；**零定时器**，dispose 清理订阅。
+- **面板工具栏（N3）**：常驻工具栏——搜索（name/current/latest/upgrade_cmd/note/impact.scope，150 ms 防抖，`/` 聚焦、`Esc` 清空）、生态/状态多选、「只看可行动」、依赖层开关、排序（严重度/名称）、密度（紧凑/标准）、「复制全部建议命令」、fast 入口；紧凑行（约 48 px）按需展开；筛选/排序/密度/展开集合全部进 store，跨挂载保留。
+- **命令复制（N3）**：行内「复制命令」仅在 `showCommand` 成立时出现；「复制全部建议命令」**只含 `recommended` 项**并附来源注释；复用剪贴板 seam 与只读 textarea 降级。
+- **历史 diff（N3）**：「与上次相比」区块展示新增可更新 / 已解决 / 新增依赖冲突（读取 `/history?limit=2`），无上次记录时隐藏。
+- **完成通知（N4）**：注册 `shell.overlay`（id `cli-doctor.notify`，order 60）；仅在手动/过期自动检查完成且存在可行动项时出现（fast 结果不弹），含计数 +「查看看板」（切面板并聚焦）+「忽略」，信息级 20 s 自动消失；默认 click-through，可见卡片声明 `data-window-drag-exclude`；dispose 移除注册与定时器。
+- **UI locale 化（N5）**：client 可选接入 `ctx.get('locale')`，注册 `cliDoctor` 命名空间的 zh/en 两套字典（321 键对齐）；面板、徽标 title、通知、配置页、导出报告固定句与请求失败文案全部字典驱动；服务缺失/注册被拒时回退内置中文（不出现裸 key、不空白）。`view.js`/`report.js`/`api.js` 纯函数接受可注入字典，默认 zh。
+- **Config schema + 配置页（N6）**：Host 用 top-level await + 动态 `import('@deepseek-ai/schemastery')` 导出 `Config`（六个已实现键，默认值与 `resolveConfig` 一致）；**import 失败时插件仍能加载**并退回 `resolveConfig`。`dsh/package.json` 新增普通依赖 `@deepseek-ai/schemastery ~3.19.0`（非 peer，不触发跨版本闸门）；本地 `link:` 安装需先在 `dsh/` 执行 `npm install`。Client 注册 `plugins.row.config`（key `dsh-cli-doctor#cli-doctor`），用 `ctx.configForms.get('cli-doctor')` 读写，支持 `view:'summary'|'page'`；无 schema/不可用/不可写/加载中一律只读说明且不渲染控件。
+- **fast 入口（N7）**：工具栏「快速检查（不联网比对版本）」→ `POST /check?mode=fast&force=1`；结果显式标注 `快速档` 与 caveat，不作为升级结论。
+
+### 第一批收尾（M1–M4）
 
 - **降级可见性（M1）**：Host 新增纯函数 `degradeReport(report)`，把「未联网核对」显式暴露为
   `degraded:[{manager,reason,detail}]` 与 `degradedCount`（`latest-unchecked` / `dependency-unchecked` /
@@ -25,6 +39,10 @@
   sha256 写成 `build-repro.sh` 的默认 `EXPECTED_CLIENT_SHA256`（消除 artifact-identity unverified）；
   `bin/` 纳入「共享评审」护栏（根 npm test + Codex smoke + dsh/bin parity 全绿并打印 diff stat）；
   新增 `npm pack --dry-run` 打包清单断言与 v2.11 元数据断言；目录收录只做只读核对并产出 PR 草稿。
+- **第二批工程**：e2e 新增 Host 端到端 harness（真实 Host 模块 + 假 Cordis 上下文：工具 execute 只读语义、
+  prompt 段长度/空快照、有/无 schemastery 两条加载路径）、`--dump-config-schema` 的 Config schema 投影断言、
+  页签工具栏/命令复制/历史 diff/fast/locale en/徽标/通知/配置页的 jsdom 断言，以及 `injected seats` 四席位
+  （`sidebar.panellist` / `main` / `shell.overlay` / `plugins.row.config`）与 `EXPECTED_CLIENT_SHA256` 更新。
 
 ## 0.3.0
 
