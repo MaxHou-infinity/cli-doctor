@@ -180,7 +180,9 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	    mode: payload && typeof payload.mode === "string" && payload.mode ? payload.mode : null,
 	    elapsedMs: payload ? finiteNumber(payload.elapsedMs) : null,
 	    cache: payload && typeof payload.cache === "string" && payload.cache ? payload.cache : null,
-	    shared: Boolean(payload && payload.shared === true)
+	    shared: Boolean(payload && payload.shared === true),
+	    degraded: payload && Array.isArray(payload.degraded) ? payload.degraded : [],
+	    degradedCount: payload ? finiteNumber(payload.degradedCount) : null
 	  };
 	}
 	async function fetchSnapshot(options = {}) {
@@ -201,13 +203,15 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	    if (!payload || payload.ok === false) return null;
 	    const snapshot = payload.snapshot && typeof payload.snapshot === "object" && !Array.isArray(payload.snapshot) ? payload.snapshot : null;
 	    const cache = payload.cache && typeof payload.cache === "object" ? payload.cache : null;
+	    const degradedRun = payload.degradedRun && typeof payload.degradedRun === "object" && !Array.isArray(payload.degradedRun) ? payload.degradedRun : null;
 	    return {
 	      snapshot,
 	      busy: payload.busy === true,
 	      cache: cache ? {
 	        ttlMs: finiteNumber(cache.ttlMs),
 	        autoCheck: cache.autoCheck !== false
-	      } : null
+	      } : null,
+	      degradedRun
 	    };
 	  } catch {
 	    return null;
@@ -286,331 +290,6 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	    };
 	  } catch {
 	    return null;
-	  }
-	}
-
-	// src/client/store.js
-	var DEFAULT_TTL_MS = 12 * 60 * 60 * 1e3;
-	var WAIT_TICK_MS = 1e3;
-	var INITIAL_STATE = {
-	  phase: "idle",
-	  report: null,
-	  checkedAt: null,
-	  mode: null,
-	  elapsedMs: null,
-	  error: null,
-	  autoStarted: false,
-	  version: null,
-	  busy: false,
-	  bootstrapped: false,
-	  bootstrapping: false,
-	  bootError: null,
-	  ttlMs: DEFAULT_TTL_MS,
-	  autoCheck: true,
-	  stale: false,
-	  snapshotAgeMs: null,
-	  waitedMs: 0,
-	  startedAt: null,
-	  runReason: null,
-	  notice: null,
-	  cancelling: false,
-	  attached: false,
-	  // Active summary-card filter (CONTRACT.md §v2.8); null = show everything.
-	  summaryFilter: null
-	};
-	var state = { ...INITIAL_STATE };
-	var listeners = /* @__PURE__ */ new Set();
-	var bootstrapPromise = null;
-	var runPromise = null;
-	var waitTimer = null;
-	var generation = 0;
-	function isCurrent(gen) {
-	  return gen === generation;
-	}
-	function isFiniteNumber(value) {
-	  return typeof value === "number" && Number.isFinite(value);
-	}
-	function ageOfTimestamp(value, now = Date.now()) {
-	  if (typeof value !== "string" || !value) return null;
-	  const time = new Date(value).getTime();
-	  if (Number.isNaN(time)) return null;
-	  return Math.max(0, now - time);
-	}
-	function getState() {
-	  return state;
-	}
-	function subscribe(listener) {
-	  if (typeof listener !== "function") return () => {
-	  };
-	  listeners.add(listener);
-	  return () => listeners.delete(listener);
-	}
-	function setState(patch) {
-	  if (!patch || typeof patch !== "object") return state;
-	  state = { ...state, ...patch };
-	  for (const listener of [...listeners]) {
-	    try {
-	      listener();
-	    } catch {
-	    }
-	  }
-	  return state;
-	}
-	function stopWaitTimer() {
-	  if (waitTimer !== null) {
-	    clearInterval(waitTimer);
-	    waitTimer = null;
-	  }
-	}
-	function startWaitTimer() {
-	  stopWaitTimer();
-	  waitTimer = setInterval(() => {
-	    if (state.phase !== "running" || !isFiniteNumber(state.startedAt)) return;
-	    setState({ waitedMs: Math.max(0, Date.now() - state.startedAt) });
-	  }, WAIT_TICK_MS);
-	  if (waitTimer && typeof waitTimer.unref === "function") waitTimer.unref();
-	}
-	function resetStore() {
-	  generation += 1;
-	  stopWaitTimer();
-	  bootstrapPromise = null;
-	  runPromise = null;
-	  state = { ...INITIAL_STATE };
-	  for (const listener of [...listeners]) {
-	    try {
-	      listener();
-	    } catch {
-	    }
-	  }
-	}
-	function useStore() {
-	  if (typeof import_react.useSyncExternalStore === "function") {
-	    return (0, import_react.useSyncExternalStore)(subscribe, getState);
-	  }
-	  const [snapshot, setSnapshot] = (0, import_react.useState)(getState);
-	  (0, import_react.useEffect)(() => subscribe(() => setSnapshot(getState())), []);
-	  return snapshot;
-	}
-	function startRun(options = {}) {
-	  if (state.phase === "running") return runPromise || Promise.resolve(state);
-	  const reason = typeof options.reason === "string" ? options.reason : "manual";
-	  const mode = options.mode === "fast" ? "fast" : "full";
-	  const force = options.force === 0 ? 0 : 1;
-	  const presetElapsedMs = isFiniteNumber(options.presetElapsedMs) ? Math.max(0, options.presetElapsedMs) : 0;
-	  const startedAt = Date.now() - presetElapsedMs;
-	  const runGeneration = generation;
-	  stopWaitTimer();
-	  setState({
-	    phase: "running",
-	    error: null,
-	    notice: null,
-	    cancelling: false,
-	    attached: reason === "attached",
-	    mode,
-	    runReason: reason,
-	    startedAt,
-	    waitedMs: presetElapsedMs
-	  });
-	  startWaitTimer();
-	  const job = (async () => {
-	    try {
-	      const result = await checkStatus({ mode, force });
-	      if (!isCurrent(runGeneration)) return state;
-	      const checkedAt = result.checkedAt || (/* @__PURE__ */ new Date()).toISOString();
-	      setState({
-	        phase: "done",
-	        report: result.report,
-	        checkedAt,
-	        elapsedMs: result.elapsedMs,
-	        mode: result.mode || mode,
-	        busy: false,
-	        stale: false,
-	        snapshotAgeMs: 0,
-	        attached: result.cache === "attached" || result.shared === true,
-	        error: null,
-	        runReason: null,
-	        waitedMs: 0,
-	        startedAt: null
-	      });
-	      return state;
-	    } catch (error) {
-	      if (!isCurrent(runGeneration)) return state;
-	      const code = error && typeof error.code === "string" ? error.code : null;
-	      if (code === "cancelled") {
-	        setState({
-	          phase: "idle",
-	          busy: false,
-	          cancelling: false,
-	          attached: false,
-	          runReason: null,
-	          error: null,
-	          startedAt: null,
-	          waitedMs: 0,
-	          notice: { id: Date.now(), kind: "cancelled", text: "已取消" }
-	        });
-	        return state;
-	      }
-	      setState({
-	        phase: "error",
-	        busy: false,
-	        cancelling: false,
-	        attached: false,
-	        runReason: null,
-	        startedAt: null,
-	        waitedMs: 0,
-	        error: {
-	          message: error && typeof error.message === "string" && error.message ? error.message : String(error),
-	          code,
-	          status: error && isFiniteNumber(error.status) ? error.status : null
-	        }
-	      });
-	      return state;
-	    } finally {
-	      if (isCurrent(runGeneration)) {
-	        stopWaitTimer();
-	        if (runPromise === job) runPromise = null;
-	      }
-	    }
-	  })();
-	  runPromise = job;
-	  return job;
-	}
-	function setSummaryFilter(field) {
-	  const next = field && field !== "toolCount" && field !== state.summaryFilter ? field : null;
-	  setState({ summaryFilter: next });
-	  return next;
-	}
-	function runCheck(options = {}) {
-	  return startRun({ reason: "manual", mode: "full", force: 1, ...options });
-	}
-	async function cancelCurrentCheck() {
-	  if (state.phase !== "running" || state.cancelling) return false;
-	  const cancelGeneration = generation;
-	  setState({ cancelling: true });
-	  try {
-	    const result = await cancelCheck();
-	    if (!isCurrent(cancelGeneration)) return false;
-	    if (!result || result.cancelled !== true) {
-	      setState({ cancelling: false });
-	      return false;
-	    }
-	    return true;
-	  } catch (error) {
-	    if (!isCurrent(cancelGeneration)) return false;
-	    setState({
-	      cancelling: false,
-	      notice: {
-	        id: Date.now(),
-	        kind: "error",
-	        text: `取消失败：${error && typeof error.message === "string" && error.message ? error.message : String(error)}`
-	      }
-	    });
-	    return false;
-	  }
-	}
-	function bootstrap() {
-	  if (state.bootstrapped) return Promise.resolve(state);
-	  if (bootstrapPromise) return bootstrapPromise;
-	  const bootGeneration = generation;
-	  setState({ bootstrapping: true, bootError: null });
-	  const promise = (async () => {
-	    try {
-	      return await runBootstrap(bootGeneration);
-	    } finally {
-	      if (isCurrent(bootGeneration)) setState({ bootstrapped: true, bootstrapping: false });
-	      if (bootstrapPromise === promise) bootstrapPromise = null;
-	    }
-	  })();
-	  bootstrapPromise = promise;
-	  return promise;
-	}
-	async function runBootstrap(gen) {
-	  const health = await fetchHealth();
-	  if (!isCurrent(gen)) return state;
-	  if (health) setState({ version: health.version, busy: health.busy === true });
-	  const payload = await fetchSnapshot();
-	  if (!isCurrent(gen)) return state;
-	  const snapshot = payload && payload.snapshot && typeof payload.snapshot === "object" ? payload.snapshot : null;
-	  const cache = payload && payload.cache && typeof payload.cache === "object" ? payload.cache : null;
-	  const ttlMs = cache && isFiniteNumber(cache.ttlMs) && cache.ttlMs > 0 ? cache.ttlMs : state.ttlMs;
-	  const autoCheck = !(cache && cache.autoCheck === false);
-	  setState({ ttlMs, autoCheck });
-	  if (!health && !payload) {
-	    setState({
-	      bootError: {
-	        message: "未能连接诊断服务（Host 半体可能未加载或版本过旧）。"
-	      }
-	    });
-	    return state;
-	  }
-	  if (snapshot && snapshot.report && typeof snapshot.report === "object" && !state.report) {
-	    const checkedAt = typeof snapshot.checkedAt === "string" && snapshot.checkedAt ? snapshot.checkedAt : null;
-	    const ageMs2 = isFiniteNumber(snapshot.ageMs) ? Math.max(0, snapshot.ageMs) : ageOfTimestamp(checkedAt);
-	    setState({
-	      phase: "done",
-	      report: snapshot.report,
-	      checkedAt,
-	      mode: typeof snapshot.mode === "string" && snapshot.mode ? snapshot.mode : null,
-	      elapsedMs: isFiniteNumber(snapshot.elapsedMs) ? snapshot.elapsedMs : null,
-	      snapshotAgeMs: ageMs2,
-	      stale: snapshot.stale === true || ageMs2 !== null && ageMs2 > ttlMs
-	    });
-	  } else if (snapshot && !state.report) {
-	    const checkedAt = typeof snapshot.checkedAt === "string" && snapshot.checkedAt ? snapshot.checkedAt : null;
-	    const ageMs2 = isFiniteNumber(snapshot.ageMs) ? Math.max(0, snapshot.ageMs) : ageOfTimestamp(checkedAt);
-	    if (ageMs2 !== null) setState({ snapshotAgeMs: ageMs2, stale: ageMs2 > ttlMs });
-	  }
-	  if (state.phase === "running") return state;
-	  const busy = health && health.busy === true || payload && payload.busy === true;
-	  if (busy) {
-	    const status = await fetchStatus();
-	    if (!isCurrent(gen)) return state;
-	    const running = status && status.running && typeof status.running === "object" ? status.running : null;
-	    const mode = running && running.mode === "fast" ? "fast" : "full";
-	    const elapsedMs = running && isFiniteNumber(running.elapsedMs) ? running.elapsedMs : 0;
-	    startRun({ reason: "attached", mode, force: 1, presetElapsedMs: Math.max(0, elapsedMs) });
-	    return state;
-	  }
-	  const ageMs = state.snapshotAgeMs !== null ? state.snapshotAgeMs : ageOfTimestamp(state.checkedAt);
-	  const missingOrStale = !state.report || ageMs !== null && ageMs > ttlMs;
-	  if (autoCheck && !state.autoStarted && missingOrStale) {
-	    setState({ autoStarted: true });
-	    startRun({ reason: "auto", mode: "full", force: 1 });
-	  }
-	  return state;
-	}
-	function retryBootstrap() {
-	  setState({ bootstrapped: false, bootError: null });
-	  return bootstrap();
-	}
-
-	// src/client/clipboard.js
-	var COPY_FEEDBACK_MS = 2e3;
-	var CLIPBOARD_UNAVAILABLE_TEXT = "当前环境不支持剪贴板写入，请在下方文本框手动复制。";
-	var CLIPBOARD_FAILED_TEXT = "剪贴板写入失败，请在下方文本框手动复制。";
-	function errorText2(error) {
-	  if (error && typeof error.message === "string" && error.message) return error.message;
-	  return String(error);
-	}
-	function resolveClipboard(override) {
-	  if (override !== void 0) return override;
-	  try {
-	    if (typeof navigator !== "undefined" && navigator && navigator.clipboard) return navigator.clipboard;
-	  } catch {
-	  }
-	  return null;
-	}
-	async function copyText(text, options = {}) {
-	  const value = typeof text === "string" ? text : String(text ?? "");
-	  const clipboard = resolveClipboard(options && options.clipboard);
-	  if (!clipboard || typeof clipboard.writeText !== "function") {
-	    return { ok: false, reason: "unavailable", message: null };
-	  }
-	  try {
-	    await clipboard.writeText(value);
-	    return { ok: true, reason: null, message: null };
-	  } catch (error) {
-	    return { ok: false, reason: "failed", message: errorText2(error) };
 	  }
 	}
 
@@ -817,6 +496,120 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	function skippedChecks(report) {
 	  return asArray(asRecord(report).skipped).filter((entry) => typeof entry === "string" && entry);
 	}
+	var DEGRADED_REASON_LABELS = {
+	  "latest-unchecked": "未联网核对最新版本",
+	  "dependency-unchecked": "依赖关系未检查",
+	  "empty-coverage": "未发现工具或依赖",
+	  skipped: "跳过检查",
+	  unknown: "未完成核对"
+	};
+	var MANAGER_ALIASES = {
+	  homebrew: ["homebrew", "brew"],
+	  npm_global: ["npmglobal", "npm", "npm全局"],
+	  python_pip: ["pythonpip", "python", "pip"],
+	  rust_bun_uv: ["rustbunuv", "rust", "bun", "uv"],
+	  self_updating: ["selfupdating", "selfupdate", "独立更新工具", "独立更新"]
+	};
+	function managerToken(value) {
+	  if (typeof value !== "string" || !value) return "";
+	  return value.toLowerCase().replace(/\s+/g, "").replace(/[^a-z0-9\u4e00-\u9fa5]/g, "");
+	}
+	function degradedText(value) {
+	  if (typeof value === "string" && value) return value;
+	  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+	  return null;
+	}
+	function degradedReasonLabel(reason) {
+	  if (typeof reason !== "string" || !reason) return DEGRADED_REASON_LABELS.unknown;
+	  return DEGRADED_REASON_LABELS[reason] || reason;
+	}
+	function degradedManagerMatches(manager, blockKey) {
+	  const token = managerToken(manager);
+	  if (!token) return false;
+	  const spec = MANAGERS.find((entrySpec) => entrySpec.key === blockKey);
+	  if (!spec) return false;
+	  const candidates = [
+	    ...MANAGER_ALIASES[blockKey] || [],
+	    managerToken(spec.title),
+	    managerToken(blockKey)
+	  ].filter(Boolean);
+	  return candidates.some((candidate) => token === candidate || token.includes(candidate) || candidate.includes(token));
+	}
+	function degradedManagerLabel(manager) {
+	  for (const spec of MANAGERS) {
+	    if (degradedManagerMatches(manager, spec.key)) return spec.title;
+	  }
+	  if (manager === "unknown") return "未知生态";
+	  if (typeof manager === "string" && manager) return manager;
+	  return "未知生态";
+	}
+	function normalizeDegradedEntry(entry) {
+	  if (entry == null) return null;
+	  if (typeof entry === "string" && entry) {
+	    return {
+	      manager: "unknown",
+	      reason: "skipped",
+	      reasonLabel: DEGRADED_REASON_LABELS.skipped,
+	      detail: entry
+	    };
+	  }
+	  if (typeof entry !== "object" || Array.isArray(entry)) return null;
+	  const manager = degradedText(entry.manager) || "unknown";
+	  const reason = degradedText(entry.reason) || "unknown";
+	  const detail = degradedText(entry.detail) || degradedText(entry.message) || degradedText(entry.detailText) || "";
+	  return { manager, reason, reasonLabel: degradedReasonLabel(reason), detail };
+	}
+	function normalizeDegraded(value) {
+	  const entries = [];
+	  const seen = /* @__PURE__ */ new Set();
+	  for (const raw of asArray(value)) {
+	    const entry = normalizeDegradedEntry(raw);
+	    if (!entry) continue;
+	    const key = `${entry.manager}\0${entry.reason}\0${entry.detail}`;
+	    if (seen.has(key)) continue;
+	    seen.add(key);
+	    entries.push(entry);
+	  }
+	  return entries;
+	}
+	function skippedManagerOf(text) {
+	  if (typeof text !== "string" || !text) return "unknown";
+	  const head = text.split(/[:：]/)[0].trim();
+	  if (!head || head === text.trim()) return "unknown";
+	  return head;
+	}
+	function degradedBannerEntries(report, extraDegraded) {
+	  const merged = normalizeDegraded([...normalizeDegraded(extraDegraded), ...normalizeDegraded(asRecord(report).degraded)]);
+	  for (const text of skippedChecks(report)) {
+	    const covered = merged.some((entry) => entry.reason === "skipped" && entry.detail && (entry.detail === text || entry.detail.includes(text) || text.includes(entry.detail)));
+	    if (covered) continue;
+	    merged.push({
+	      manager: skippedManagerOf(text),
+	      reason: "skipped",
+	      reasonLabel: DEGRADED_REASON_LABELS.skipped,
+	      detail: text
+	    });
+	  }
+	  return normalizeDegraded(merged);
+	}
+	function degradedEntriesForBlock(entries, block) {
+	  const key = block && typeof block === "object" ? block.key : null;
+	  if (!key) return [];
+	  return asArray(entries).filter((entry) => entry && degradedManagerMatches(entry.manager, key));
+	}
+	function normalizeDegradedRun(value) {
+	  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+	  const record = asRecord(value);
+	  const degraded = normalizeDegraded(record.degraded);
+	  const checkedAt = typeof record.checkedAt === "string" && record.checkedAt ? record.checkedAt : null;
+	  if (!degraded.length && !checkedAt) return null;
+	  return {
+	    checkedAt,
+	    degraded,
+	    mode: typeof record.mode === "string" && record.mode ? record.mode : null,
+	    elapsedMs: typeof record.elapsedMs === "number" && Number.isFinite(record.elapsedMs) ? record.elapsedMs : null
+	  };
+	}
 	function formatTimestamp(value) {
 	  if (value == null || value === "") return "时间未知";
 	  const date = new Date(value);
@@ -873,6 +666,363 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  return "快速档：npm 全局 / Python / Rust / Bun / uv 未比对最新版本，本结果不能作为升级结论。";
 	}
 
+	// src/client/store.js
+	var DEFAULT_TTL_MS = 12 * 60 * 60 * 1e3;
+	var WAIT_TICK_MS = 1e3;
+	var INITIAL_STATE = {
+	  phase: "idle",
+	  report: null,
+	  checkedAt: null,
+	  mode: null,
+	  elapsedMs: null,
+	  error: null,
+	  autoStarted: false,
+	  version: null,
+	  busy: false,
+	  bootstrapped: false,
+	  bootstrapping: false,
+	  bootError: null,
+	  ttlMs: DEFAULT_TTL_MS,
+	  autoCheck: true,
+	  stale: false,
+	  snapshotAgeMs: null,
+	  waitedMs: 0,
+	  startedAt: null,
+	  runReason: null,
+	  notice: null,
+	  cancelling: false,
+	  attached: false,
+	  // Active summary-card filter (CONTRACT.md §v2.8); null = show everything.
+	  summaryFilter: null,
+	  // Degraded-run visibility (CONTRACT.md §v2.9): normalized entries for the
+	  // displayed report, the Host's degradedCount, and the degradedRun that means
+	  // "the cached snapshot is the previous complete result".
+	  degraded: [],
+	  degradedCount: 0,
+	  degradedRun: null
+	};
+	var state = { ...INITIAL_STATE };
+	var listeners = /* @__PURE__ */ new Set();
+	var bootstrapPromise = null;
+	var runPromise = null;
+	var waitTimer = null;
+	var generation = 0;
+	function isCurrent(gen) {
+	  return gen === generation;
+	}
+	function isFiniteNumber(value) {
+	  return typeof value === "number" && Number.isFinite(value);
+	}
+	function ageOfTimestamp(value, now = Date.now()) {
+	  if (typeof value !== "string" || !value) return null;
+	  const time = new Date(value).getTime();
+	  if (Number.isNaN(time)) return null;
+	  return Math.max(0, now - time);
+	}
+	function getState() {
+	  return state;
+	}
+	function subscribe(listener) {
+	  if (typeof listener !== "function") return () => {
+	  };
+	  listeners.add(listener);
+	  return () => listeners.delete(listener);
+	}
+	function setState(patch) {
+	  if (!patch || typeof patch !== "object") return state;
+	  state = { ...state, ...patch };
+	  for (const listener of [...listeners]) {
+	    try {
+	      listener();
+	    } catch {
+	    }
+	  }
+	  return state;
+	}
+	function stopWaitTimer() {
+	  if (waitTimer !== null) {
+	    clearInterval(waitTimer);
+	    waitTimer = null;
+	  }
+	}
+	function startWaitTimer() {
+	  stopWaitTimer();
+	  waitTimer = setInterval(() => {
+	    if (state.phase !== "running" || !isFiniteNumber(state.startedAt)) return;
+	    setState({ waitedMs: Math.max(0, Date.now() - state.startedAt) });
+	  }, WAIT_TICK_MS);
+	  if (waitTimer && typeof waitTimer.unref === "function") waitTimer.unref();
+	}
+	function resetStore() {
+	  generation += 1;
+	  stopWaitTimer();
+	  bootstrapPromise = null;
+	  runPromise = null;
+	  state = { ...INITIAL_STATE };
+	  for (const listener of [...listeners]) {
+	    try {
+	      listener();
+	    } catch {
+	    }
+	  }
+	}
+	function useStore() {
+	  if (typeof import_react.useSyncExternalStore === "function") {
+	    return (0, import_react.useSyncExternalStore)(subscribe, getState);
+	  }
+	  const [snapshot, setSnapshot] = (0, import_react.useState)(getState);
+	  (0, import_react.useEffect)(() => subscribe(() => setSnapshot(getState())), []);
+	  return snapshot;
+	}
+	function startRun(options = {}) {
+	  if (state.phase === "running") return runPromise || Promise.resolve(state);
+	  const reason = typeof options.reason === "string" ? options.reason : "manual";
+	  const mode = options.mode === "fast" ? "fast" : "full";
+	  const force = options.force === 0 ? 0 : 1;
+	  const presetElapsedMs = isFiniteNumber(options.presetElapsedMs) ? Math.max(0, options.presetElapsedMs) : 0;
+	  const startedAt = Date.now() - presetElapsedMs;
+	  const runGeneration = generation;
+	  stopWaitTimer();
+	  setState({
+	    phase: "running",
+	    error: null,
+	    notice: null,
+	    cancelling: false,
+	    attached: reason === "attached",
+	    mode,
+	    runReason: reason,
+	    startedAt,
+	    waitedMs: presetElapsedMs
+	  });
+	  startWaitTimer();
+	  const job = (async () => {
+	    try {
+	      const result = await checkStatus({ mode, force });
+	      if (!isCurrent(runGeneration)) return state;
+	      const checkedAt = result.checkedAt || (/* @__PURE__ */ new Date()).toISOString();
+	      const runDegraded = normalizeDegraded(
+	        result.degraded && result.degraded.length ? result.degraded : result.report && result.report.degraded
+	      );
+	      const runDegradedCount = isFiniteNumber(result.degradedCount) ? Math.max(0, result.degradedCount) : runDegraded.length;
+	      setState({
+	        phase: "done",
+	        report: result.report,
+	        checkedAt,
+	        degraded: runDegraded,
+	        degradedCount: runDegradedCount,
+	        degradedRun: null,
+	        elapsedMs: result.elapsedMs,
+	        mode: result.mode || mode,
+	        busy: false,
+	        stale: false,
+	        snapshotAgeMs: 0,
+	        attached: result.cache === "attached" || result.shared === true,
+	        error: null,
+	        runReason: null,
+	        waitedMs: 0,
+	        startedAt: null
+	      });
+	      return state;
+	    } catch (error) {
+	      if (!isCurrent(runGeneration)) return state;
+	      const code = error && typeof error.code === "string" ? error.code : null;
+	      if (code === "cancelled") {
+	        setState({
+	          phase: "idle",
+	          busy: false,
+	          cancelling: false,
+	          attached: false,
+	          runReason: null,
+	          error: null,
+	          startedAt: null,
+	          waitedMs: 0,
+	          notice: { id: Date.now(), kind: "cancelled", text: "已取消" }
+	        });
+	        return state;
+	      }
+	      setState({
+	        phase: "error",
+	        busy: false,
+	        cancelling: false,
+	        attached: false,
+	        runReason: null,
+	        startedAt: null,
+	        waitedMs: 0,
+	        error: {
+	          message: error && typeof error.message === "string" && error.message ? error.message : String(error),
+	          code,
+	          status: error && isFiniteNumber(error.status) ? error.status : null
+	        }
+	      });
+	      return state;
+	    } finally {
+	      if (isCurrent(runGeneration)) {
+	        stopWaitTimer();
+	        if (runPromise === job) runPromise = null;
+	      }
+	    }
+	  })();
+	  runPromise = job;
+	  return job;
+	}
+	function setSummaryFilter(field) {
+	  const next = field && field !== "toolCount" && field !== state.summaryFilter ? field : null;
+	  setState({ summaryFilter: next });
+	  return next;
+	}
+	function runCheck(options = {}) {
+	  return startRun({ reason: "manual", mode: "full", force: 1, ...options });
+	}
+	async function cancelCurrentCheck() {
+	  if (state.phase !== "running" || state.cancelling) return false;
+	  const cancelGeneration = generation;
+	  setState({ cancelling: true });
+	  try {
+	    const result = await cancelCheck();
+	    if (!isCurrent(cancelGeneration)) return false;
+	    if (!result || result.cancelled !== true) {
+	      setState({ cancelling: false });
+	      return false;
+	    }
+	    return true;
+	  } catch (error) {
+	    if (!isCurrent(cancelGeneration)) return false;
+	    setState({
+	      cancelling: false,
+	      notice: {
+	        id: Date.now(),
+	        kind: "error",
+	        text: `取消失败：${error && typeof error.message === "string" && error.message ? error.message : String(error)}`
+	      }
+	    });
+	    return false;
+	  }
+	}
+	function bootstrap() {
+	  if (state.bootstrapped) return Promise.resolve(state);
+	  if (bootstrapPromise) return bootstrapPromise;
+	  const bootGeneration = generation;
+	  setState({ bootstrapping: true, bootError: null });
+	  const promise = (async () => {
+	    try {
+	      return await runBootstrap(bootGeneration);
+	    } finally {
+	      if (isCurrent(bootGeneration)) setState({ bootstrapped: true, bootstrapping: false });
+	      if (bootstrapPromise === promise) bootstrapPromise = null;
+	    }
+	  })();
+	  bootstrapPromise = promise;
+	  return promise;
+	}
+	async function runBootstrap(gen) {
+	  const health = await fetchHealth();
+	  if (!isCurrent(gen)) return state;
+	  if (health) setState({ version: health.version, busy: health.busy === true });
+	  const payload = await fetchSnapshot();
+	  if (!isCurrent(gen)) return state;
+	  const snapshot = payload && payload.snapshot && typeof payload.snapshot === "object" ? payload.snapshot : null;
+	  const cache = payload && payload.cache && typeof payload.cache === "object" ? payload.cache : null;
+	  const ttlMs = cache && isFiniteNumber(cache.ttlMs) && cache.ttlMs > 0 ? cache.ttlMs : state.ttlMs;
+	  const autoCheck = !(cache && cache.autoCheck === false);
+	  setState({ ttlMs, autoCheck });
+	  if (!health && !payload) {
+	    setState({
+	      bootError: {
+	        message: "未能连接诊断服务（Host 半体可能未加载或版本过旧）。"
+	      }
+	    });
+	    return state;
+	  }
+	  if (snapshot && snapshot.report && typeof snapshot.report === "object" && !state.report) {
+	    const checkedAt = typeof snapshot.checkedAt === "string" && snapshot.checkedAt ? snapshot.checkedAt : null;
+	    const ageMs2 = isFiniteNumber(snapshot.ageMs) ? Math.max(0, snapshot.ageMs) : ageOfTimestamp(checkedAt);
+	    const summary = snapshot.summary && typeof snapshot.summary === "object" ? snapshot.summary : null;
+	    const summaryDegraded = normalizeDegraded(summary && summary.degraded);
+	    const reportDegraded = summaryDegraded.length ? summaryDegraded : normalizeDegraded(snapshot.report.degraded);
+	    const hostDegradedCount = summary && isFiniteNumber(summary.degradedCount) ? Math.max(0, summary.degradedCount) : null;
+	    const degradedCount = Math.max(hostDegradedCount === null ? 0 : hostDegradedCount, reportDegraded.length);
+	    setState({
+	      phase: "done",
+	      report: snapshot.report,
+	      checkedAt,
+	      mode: typeof snapshot.mode === "string" && snapshot.mode ? snapshot.mode : null,
+	      elapsedMs: isFiniteNumber(snapshot.elapsedMs) ? snapshot.elapsedMs : null,
+	      snapshotAgeMs: ageMs2,
+	      stale: snapshot.stale === true || ageMs2 !== null && ageMs2 > ttlMs,
+	      degraded: reportDegraded,
+	      degradedCount,
+	      degradedRun: normalizeDegradedRun(payload && payload.degradedRun)
+	    });
+	  } else if (snapshot && !state.report) {
+	    const checkedAt = typeof snapshot.checkedAt === "string" && snapshot.checkedAt ? snapshot.checkedAt : null;
+	    const ageMs2 = isFiniteNumber(snapshot.ageMs) ? Math.max(0, snapshot.ageMs) : ageOfTimestamp(checkedAt);
+	    const summary = snapshot.summary && typeof snapshot.summary === "object" ? snapshot.summary : null;
+	    const degraded = normalizeDegraded(summary && summary.degraded);
+	    const hostDegradedCount = summary && isFiniteNumber(summary.degradedCount) ? Math.max(0, summary.degradedCount) : null;
+	    setState({
+	      snapshotAgeMs: ageMs2 !== null ? ageMs2 : state.snapshotAgeMs,
+	      stale: ageMs2 !== null ? ageMs2 > ttlMs : state.stale,
+	      degraded,
+	      degradedCount: Math.max(hostDegradedCount === null ? 0 : hostDegradedCount, degraded.length),
+	      degradedRun: normalizeDegradedRun(payload && payload.degradedRun)
+	    });
+	  } else if (payload) {
+	    setState({ degradedRun: normalizeDegradedRun(payload.degradedRun) });
+	  }
+	  if (state.phase === "running") return state;
+	  const busy = health && health.busy === true || payload && payload.busy === true;
+	  if (busy) {
+	    const status = await fetchStatus();
+	    if (!isCurrent(gen)) return state;
+	    const running = status && status.running && typeof status.running === "object" ? status.running : null;
+	    const mode = running && running.mode === "fast" ? "fast" : "full";
+	    const elapsedMs = running && isFiniteNumber(running.elapsedMs) ? running.elapsedMs : 0;
+	    startRun({ reason: "attached", mode, force: 1, presetElapsedMs: Math.max(0, elapsedMs) });
+	    return state;
+	  }
+	  const ageMs = state.snapshotAgeMs !== null ? state.snapshotAgeMs : ageOfTimestamp(state.checkedAt);
+	  const missingOrStale = !state.report || ageMs !== null && ageMs > ttlMs;
+	  if (autoCheck && !state.autoStarted && missingOrStale) {
+	    setState({ autoStarted: true });
+	    startRun({ reason: "auto", mode: "full", force: 1 });
+	  }
+	  return state;
+	}
+	function retryBootstrap() {
+	  setState({ bootstrapped: false, bootError: null });
+	  return bootstrap();
+	}
+
+	// src/client/clipboard.js
+	var COPY_FEEDBACK_MS = 2e3;
+	var CLIPBOARD_UNAVAILABLE_TEXT = "当前环境不支持剪贴板写入，请在下方文本框手动复制。";
+	var CLIPBOARD_FAILED_TEXT = "剪贴板写入失败，请在下方文本框手动复制。";
+	function errorText2(error) {
+	  if (error && typeof error.message === "string" && error.message) return error.message;
+	  return String(error);
+	}
+	function resolveClipboard(override) {
+	  if (override !== void 0) return override;
+	  try {
+	    if (typeof navigator !== "undefined" && navigator && navigator.clipboard) return navigator.clipboard;
+	  } catch {
+	  }
+	  return null;
+	}
+	async function copyText(text, options = {}) {
+	  const value = typeof text === "string" ? text : String(text ?? "");
+	  const clipboard = resolveClipboard(options && options.clipboard);
+	  if (!clipboard || typeof clipboard.writeText !== "function") {
+	    return { ok: false, reason: "unavailable", message: null };
+	  }
+	  try {
+	    await clipboard.writeText(value);
+	    return { ok: true, reason: null, message: null };
+	  } catch (error) {
+	    return { ok: false, reason: "failed", message: errorText2(error) };
+	  }
+	}
+
 	// src/client/report.js
 	var PLACEHOLDER = "未标注";
 	function textOf(value) {
@@ -894,21 +1044,6 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  const uncertain = Array.isArray(impact.uncertain) ? impact.uncertain.length : 0;
 	  const scope = textOf(impact.scope) || PLACEHOLDER;
 	  return `直接依赖 ${dependents} 个 · 间接依赖 ${indirect} 个 · 待核验 ${uncertain} 项；范围：${scope}。`;
-	}
-	function degradedText(entry) {
-	  if (typeof entry === "string" && entry) return entry;
-	  const record = entry && typeof entry === "object" ? entry : null;
-	  if (!record) return null;
-	  const manager = textOf(record.manager);
-	  const message = textOf(record.message) || textOf(record.reason);
-	  if (manager && message) return `${manager}：${message}`;
-	  if (message) return message;
-	  if (manager) return manager;
-	  try {
-	    return JSON.stringify(entry);
-	  } catch {
-	    return null;
-	  }
 	}
 	function toolDetailLines(item) {
 	  const [status] = statusFor(item, KIND_TOOL);
@@ -938,6 +1073,10 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  const elapsedMs = Number.isFinite(safeMeta.elapsedMs) ? safeMeta.elapsedMs : Number.isFinite(safeReport.elapsed_ms) ? safeReport.elapsed_ms : null;
 	  const pluginVersion = textOf(safeMeta.pluginVersion);
 	  const stale = safeMeta.stale === true;
+	  const degraded = normalizeDegraded([
+	    ...Array.isArray(safeMeta.degraded) ? safeMeta.degraded : [],
+	    ...Array.isArray(safeReport.degraded) ? safeReport.degraded : []
+	  ]);
 	  const blocks = groupReport(safeReport);
 	  const lines = [];
 	  lines.push("# CLI Doctor 诊断报告", "");
@@ -951,6 +1090,10 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  lines.push(`- 检查范围：${formatScope(safeReport)}`);
 	  lines.push(`- 数据状态：${stale ? "已过期（上次检查距今可能已不准确，建议重新诊断）" : "有效（来自最近一次成功检查）"}`);
 	  if (modeCaveat(mode)) lines.push(`- 模式提示：${modeCaveat(mode)}`);
+	  if (degraded.length) {
+	    const managers = degraded.map((entry) => degradedManagerLabel(entry.manager));
+	    lines.push(`- 降级项：${degraded.length}（${[...new Set(managers)].join("、")}）`);
+	  }
 	  lines.push("");
 	  lines.push("## 汇总计数", "");
 	  lines.push("| 指标 | 数量 |", "| --- | ---: |");
@@ -1019,10 +1162,14 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  if (skipped.length) {
 	    for (const entry of skipped) lines.push(`- 未检查：${entry}`);
 	  }
-	  const degraded = Array.isArray(safeReport.degraded) ? safeReport.degraded : [];
-	  for (const entry of degraded) {
-	    const text = degradedText(entry);
-	    if (text) lines.push(`- 降级：${text}`);
+	  if (degraded.length) {
+	    lines.push(`### 降级项（${degraded.length}）`, "");
+	    for (const entry of degraded) {
+	      const manager = degradedManagerLabel(entry.manager);
+	      const detail = entry.detail ? ` — ${entry.detail}` : "";
+	      lines.push(`- ${manager}：${entry.reasonLabel}${detail}`);
+	    }
+	    lines.push("", "> 该生态未联网核对，不计入依赖冲突/待核验结论。", "");
 	  }
 	  if (!skipped.length && !degraded.length) lines.push("- 本次未报告跳过项或降级项。");
 	  lines.push("");
@@ -1218,6 +1365,35 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  },
 	  riskValue: { fontSize: "14px", fontWeight: 600 },
 	  riskNote: { color: MUTED, fontSize: "11px" },
+	  riskAnnot: { color: WARN_COLOR, fontSize: "11px", margin: 0 },
+	  degradedBanner: {
+	    border: `1px solid ${WARN_COLOR}`,
+	    borderRadius: "6px",
+	    padding: "8px 12px",
+	    display: "flex",
+	    flexDirection: "column",
+	    gap: "4px",
+	    fontSize: "12px"
+	  },
+	  degradedTitle: { margin: 0, fontWeight: 600, color: WARN_COLOR },
+	  degradedNote: { margin: 0, color: MUTED },
+	  degradedList: { margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "2px" },
+	  degradedTag: {
+	    border: `1px solid ${WARN_COLOR}`,
+	    borderRadius: "999px",
+	    padding: "1px 9px",
+	    fontSize: "11px",
+	    color: WARN_COLOR,
+	    whiteSpace: "nowrap"
+	  },
+	  degradedRun: {
+	    border: `1px solid ${WARN_COLOR}`,
+	    borderRadius: "6px",
+	    padding: "8px 12px",
+	    color: WARN_COLOR,
+	    fontSize: "12px",
+	    margin: 0
+	  },
 	  meta: { color: MUTED, fontSize: "12px", display: "flex", flexWrap: "wrap", gap: "12px", margin: 0 },
 	  modeNote: {
 	    color: WARN_COLOR,
@@ -1430,7 +1606,8 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	    ] }) : null
 	  ] });
 	}
-	function SummaryBar({ counts, filter, onSelect }) {
+	function SummaryBar({ counts, filter, onSelect, degradedCount = 0 }) {
+	  const hasRisk = DEP_RISK_FIELDS.some(([field]) => counts[field] > 0);
 	  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
 	    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { style: S.summary, role: "group", "aria-label": "汇总计数，点击卡片可筛选工具列表", children: SUMMARY_FIELDS.map(([field, label]) => {
 	      const active = field === "toolCount" ? filter === null : filter === field;
@@ -1449,21 +1626,32 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	        field
 	      );
 	    }) }),
-	    DEP_RISK_FIELDS.some(([field]) => counts[field] > 0) ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: S.riskBar, children: [
+	    hasRisk ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: S.riskBar, children: [
 	      DEP_RISK_FIELDS.filter(([field]) => counts[field] > 0).map(([field, label]) => /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: S.riskCell, children: [
 	        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("strong", { style: S.riskValue, children: counts[field] }),
 	        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { children: label })
 	      ] }, field)),
-	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: S.riskNote, children: "依赖层风险（不计入上方工具计数）" })
-	    ] }) : null
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: S.riskNote, children: "依赖层风险（不计入上方工具计数）" }),
+	      degradedCount > 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: S.riskAnnot, "data-dsh-cli-doctor-degraded-risk": "", children: "不含未核对生态" }) : null
+	    ] }) : null,
+	    degradedCount > 0 && !hasRisk ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.riskAnnot, "data-dsh-cli-doctor-degraded-risk": "", children: "依赖冲突 / 待核验统计不含未核对生态。" }) : null
 	  ] });
 	}
-	function EcosystemBlock({ block, filterActive }) {
+	function EcosystemBlock({ block, filterActive, degradedEntries = [] }) {
 	  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("section", { style: S.section, children: [
 	    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: S.sectionHead, children: [
 	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h3", { style: S.sectionTitle, children: block.title }),
 	      filterActive ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: S.sectionCount, children: `匹配 ${block.tools.length} / 共 ${block.totalToolCount} 个工具` }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: S.sectionCount, children: `${block.tools.length} 个工具${block.deps.length ? ` / ${block.deps.length} 个依赖` : ""}` }),
-	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: { ...S.sectionCount, color: "inherit" }, children: `有可用更新 ${block.updateCount}` })
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: { ...S.sectionCount, color: "inherit" }, children: `有可用更新 ${block.updateCount}` }),
+	      degradedEntries.length ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+	        "span",
+	        {
+	          style: S.degradedTag,
+	          "data-dsh-cli-doctor-degraded-block": block.key,
+	          title: degradedEntries.map((entry) => `${degradedManagerLabel(entry.manager)}：${entry.reasonLabel}`).join("；"),
+	          children: `降级 · ${degradedEntries.length} 项未核对`
+	        }
+	      ) : null
 	    ] }),
 	    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.layerLabel, children: "工具类" }),
 	    block.tools.length ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { style: S.cards, children: block.tools.map((item, index) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(ToolCard, { item, kind: KIND_TOOL }, `tool-${index}`)) }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.empty, children: "本生态未发现工具。" }),
@@ -1499,7 +1687,10 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	    notice,
 	    cancelling,
 	    runReason,
-	    summaryFilter
+	    summaryFilter,
+	    degraded,
+	    degradedCount,
+	    degradedRun
 	  } = state2;
 	  const [copyFeedback, setCopyFeedback] = (0, import_react2.useState)(null);
 	  const [copyFallback, setCopyFallback] = (0, import_react2.useState)(null);
@@ -1532,6 +1723,12 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	    const found = SUMMARY_FIELDS.find(([field]) => field === summaryFilter);
 	    return found ? found[1] : null;
 	  }, [summaryFilter]);
+	  const degradedBanner = (0, import_react2.useMemo)(() => degradedBannerEntries(report, degraded), [report, degraded]);
+	  const degradedByBlock = (0, import_react2.useMemo)(() => {
+	    const map = {};
+	    for (const block of counts.blocks) map[block.key] = degradedEntriesForBlock(degraded, block);
+	    return map;
+	  }, [counts.blocks, degraded]);
 	  const running = phase === "running";
 	  const stateLabel = STATE_LABELS[phase] || STATE_LABELS.idle;
 	  const effectiveCheckedAt = checkedAt || (report && typeof report.generated_at === "string" ? report.generated_at : null);
@@ -1548,6 +1745,7 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	    mode,
 	    elapsedMs: report && Number.isFinite(report.elapsed_ms) ? report.elapsed_ms : null,
 	    stale: expired,
+	    degraded,
 	    now: Date.now()
 	  };
 	  const onCopy = async (kind) => {
@@ -1650,6 +1848,7 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	          ] }) : null,
 	          running ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.progress, "aria-live": "off", children: `${waitPrefix} 已等待 ${formatDuration(waitedMs)}${cancelling ? " · 正在取消…" : ""}` }) : null,
 	          notice ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: notice.kind === "error" ? S.warnBanner : S.notice, role: "status", children: notice.kind === "cancelled" ? "已取消。上次结果（如有）仍显示在下方。" : notice.text }) : null,
+	          degradedRun ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.degradedRun, role: "status", "data-dsh-cli-doctor-degraded-run": "", children: `最近一次检查已降级，当前显示的是上一次完整结果${degradedRun.checkedAt ? `（降级检查：${relativeTime(degradedRun.checkedAt)}）` : ""}。` }) : null,
 	          copyFallback ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: S.copyPanel, "data-dsh-cli-doctor-copy": "", children: [
 	            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.copyHint, children: `${copyFeedback ? `${copyFeedback.message} ` : ""}下方是${copyFallback.kind === "json" ? "原始 JSON" : "Markdown 报告"}全文，可全选手动复制（只读，不会修改报告）。` }),
 	            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
@@ -1679,7 +1878,12 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	          !report && !running && !bootstrapping && !bootstrapped ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.hint, children: "正在准备诊断面板…" }) : null,
 	          showAutoHint ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.hint, children: autoHintText }) : null,
 	          report ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
-	            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(SummaryBar, { counts, filter: summaryFilter, onSelect: setSummaryFilter }),
+	            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(SummaryBar, { counts, filter: summaryFilter, onSelect: setSummaryFilter, degradedCount }),
+	            degradedCount > 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: S.degradedBanner, role: "status", "data-dsh-cli-doctor-degraded": "", children: [
+	              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.degradedTitle, children: `降级提示：本次检查有 ${degradedCount} 项核对未完成` }),
+	              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.degradedNote, children: "该生态未联网核对，不计入冲突/待核验结论。" }),
+	              degradedBanner.length ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("ul", { style: S.degradedList, children: degradedBanner.map((entry, index) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("li", { children: `${degradedManagerLabel(entry.manager)}：${entry.reasonLabel}${entry.detail ? `（${entry.detail}）` : ""}` }, `${index}-${entry.manager}-${entry.reason}`)) }) : null
+	            ] }) : null,
 	            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(ModeNote, { mode }),
 	            expired ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.expired, role: "status", children: `数据已过期（上次诊断 ${relativeTime(effectiveCheckedAt)}），建议重新诊断。` }) : null,
 	            /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("p", { style: S.meta, children: [
@@ -1694,7 +1898,15 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { children: `正在按「${filterLabel || summaryFilter}」筛选工具：只显示匹配的工具卡，依赖层已隐藏（依赖计数仍见上方汇总）。` }),
 	              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", style: S.button, onClick: () => setSummaryFilter(summaryFilter), children: "清除筛选" })
 	            ] }) : null,
-	            blocks.length ? blocks.map((block) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(EcosystemBlock, { block, filterActive: Boolean(summaryFilter) }, block.key)) : /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: S.emptyState, children: [
+	            blocks.length ? blocks.map((block) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+	              EcosystemBlock,
+	              {
+	                block,
+	                filterActive: Boolean(summaryFilter),
+	                degradedEntries: degradedByBlock[block.key] || []
+	              },
+	              block.key
+	            )) : /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: S.emptyState, children: [
 	              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.empty, children: summaryFilter ? `没有符合「${filterLabel || summaryFilter}」筛选的工具。` : "没有发现可展示的 CLI 工具。请查看终端环境与 PATH。" }),
 	              summaryFilter ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", style: S.button, onClick: () => setSummaryFilter(summaryFilter), children: "清除筛选" }) : null
 	            ] }),

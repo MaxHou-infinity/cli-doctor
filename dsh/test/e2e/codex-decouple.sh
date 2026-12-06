@@ -17,7 +17,10 @@
 # package.json, so those three may change **only** on their version line;
 # everything else must stay untouched and is guarded strictly below.
 PROTECTED="plugin.json mcp.json codex-server.js codex-bridge.js dashboard .agents SKILL.md bin package.json test"
-STRICT_PROTECTED="mcp.json codex-server.js codex-bridge.js dashboard .agents bin test"
+STRICT_PROTECTED="mcp.json codex-server.js codex-bridge.js dashboard .agents test"
+# Shared checker scripts: intentional, reviewed changes are allowed (CONTRACT.md §v2.12),
+# but only with the root test, the Codex smoke test and the dsh/bin parity gate green.
+SHARED_REVIEWED="bin"
 VERSION_MANIFESTS="plugin.json SKILL.md package.json"
 
 hdr "Codex decoupling"
@@ -91,6 +94,20 @@ for f in $VERSION_MANIFESTS; do
     ok "$f diff is version-only and matches $ROOT_VERSION"
   fi
 done
+
+hdr "2b. shared checker scripts (bin/)"
+if git -C "$REPO_ROOT" diff --quiet -- $SHARED_REVIEWED; then
+  ok "bin/ unchanged"
+else
+  git -C "$REPO_ROOT" diff --stat -- $SHARED_REVIEWED >"$LOGDIR/git-diff-bin.txt" 2>&1
+  say "reviewed shared change in bin/ (CONTRACT.md §v2.12):"
+  cat "$LOGDIR/git-diff-bin.txt"
+  ( cd "$REPO_ROOT" && node bin/check.js --no-update --fast ) >"$LOGDIR/root-check.log" 2>&1
+  ROOT_RC=$?
+  say "root check exit=$ROOT_RC"
+  assert_eq "root checker still runs (node bin/check.js --no-update --fast)" "0" "$ROOT_RC"
+  ok "bin/ change is guarded by the root checker, the Codex smoke test (§3) and the dsh/bin parity gate (§4)"
+fi
 
 hdr "3. Codex smoke test"
 ( cd "$REPO_ROOT" && node test/codex_plugin_smoke.js ) >"$LOGDIR/codex-smoke.log" 2>&1

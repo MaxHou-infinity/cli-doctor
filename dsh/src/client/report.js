@@ -25,9 +25,11 @@ import {
   formatDuration,
   formatScope,
   formatTimestamp,
+  degradedManagerLabel,
   groupReport,
   modeCaveat,
   modeLabel,
+  normalizeDegraded,
   recommendationFor,
   relativeTime,
   skippedChecks,
@@ -64,23 +66,6 @@ function impactSummary(item) {
   return `直接依赖 ${dependents} 个 · 间接依赖 ${indirect} 个 · 待核验 ${uncertain} 项；范围：${scope}。`;
 }
 
-/** Readable text for a `degraded` entry (string, record or anything else). */
-function degradedText(entry) {
-  if (typeof entry === 'string' && entry) return entry;
-  const record = entry && typeof entry === 'object' ? entry : null;
-  if (!record) return null;
-  const manager = textOf(record.manager);
-  const message = textOf(record.message) || textOf(record.reason);
-  if (manager && message) return `${manager}：${message}`;
-  if (message) return message;
-  if (manager) return manager;
-  try {
-    return JSON.stringify(entry);
-  } catch {
-    return null;
-  }
-}
-
 /** Appended lines for one tool in the actionable section. */
 function toolDetailLines(item) {
   const [status] = statusFor(item, KIND_TOOL);
@@ -106,8 +91,9 @@ function toolDetailLines(item) {
  *
  * @param report - the Host report (CONTRACT.md §4; missing/null tolerated).
  * @param meta - panel-side context: `pluginVersion`, `checkedAt`, `mode`,
- *   `elapsedMs`, `stale` and an optional `now` epoch (for deterministic
- *   relative-time text in tests). Omitted fields fall back to the report.
+ *   `elapsedMs`, `stale`, the Host's `degraded` entries and an optional `now`
+ *   epoch (for deterministic relative-time text in tests). Omitted fields fall
+ *   back to the report.
  * @returns the Markdown document.
  */
 export function buildMarkdownReport(report, meta = {}) {
@@ -122,6 +108,12 @@ export function buildMarkdownReport(report, meta = {}) {
     : (Number.isFinite(safeReport.elapsed_ms) ? safeReport.elapsed_ms : null);
   const pluginVersion = textOf(safeMeta.pluginVersion);
   const stale = safeMeta.stale === true;
+  // The Host carries `degraded` on the check response / snapshot summary, while
+  // older shapes nested it in the report; accept both and dedupe (§v2.9).
+  const degraded = normalizeDegraded([
+    ...(Array.isArray(safeMeta.degraded) ? safeMeta.degraded : []),
+    ...(Array.isArray(safeReport.degraded) ? safeReport.degraded : []),
+  ]);
   const blocks = groupReport(safeReport);
   const lines = [];
 
@@ -137,6 +129,10 @@ export function buildMarkdownReport(report, meta = {}) {
   lines.push(`- 检查范围：${formatScope(safeReport)}`);
   lines.push(`- 数据状态：${stale ? '已过期（上次检查距今可能已不准确，建议重新诊断）' : '有效（来自最近一次成功检查）'}`);
   if (modeCaveat(mode)) lines.push(`- 模式提示：${modeCaveat(mode)}`);
+  if (degraded.length) {
+    const managers = degraded.map((entry) => degradedManagerLabel(entry.manager));
+    lines.push(`- 降级项：${degraded.length}（${[...new Set(managers)].join('、')}）`);
+  }
   lines.push('');
 
   lines.push('## 汇总计数', '');
@@ -213,10 +209,14 @@ export function buildMarkdownReport(report, meta = {}) {
   if (skipped.length) {
     for (const entry of skipped) lines.push(`- 未检查：${entry}`);
   }
-  const degraded = Array.isArray(safeReport.degraded) ? safeReport.degraded : [];
-  for (const entry of degraded) {
-    const text = degradedText(entry);
-    if (text) lines.push(`- 降级：${text}`);
+  if (degraded.length) {
+    lines.push(`### 降级项（${degraded.length}）`, '');
+    for (const entry of degraded) {
+      const manager = degradedManagerLabel(entry.manager);
+      const detail = entry.detail ? ` — ${entry.detail}` : '';
+      lines.push(`- ${manager}：${entry.reasonLabel}${detail}`);
+    }
+    lines.push('', '> 该生态未联网核对，不计入依赖冲突/待核验结论。', '');
   }
   if (!skipped.length && !degraded.length) lines.push('- 本次未报告跳过项或降级项。');
   lines.push('');

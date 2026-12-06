@@ -335,6 +335,207 @@ export function skippedChecks(report) {
   return asArray(asRecord(report).skipped).filter((entry) => typeof entry === 'string' && entry);
 }
 
+/* ------------------------------------------------------------- degraded -- */
+
+/**
+ * Human labels for the Host's `degraded[].reason` values (CONTRACT.md §v2.9).
+ * Unknown reasons are rendered verbatim; the labels are presentation only.
+ */
+export const DEGRADED_REASON_LABELS = {
+  'latest-unchecked': '未联网核对最新版本',
+  'dependency-unchecked': '依赖关系未检查',
+  'empty-coverage': '未发现工具或依赖',
+  skipped: '跳过检查',
+  unknown: '未完成核对',
+};
+
+/** Ecosystem aliases used to match `degraded[].manager` to a report block key. */
+const MANAGER_ALIASES = {
+  homebrew: ['homebrew', 'brew'],
+  npm_global: ['npmglobal', 'npm', 'npm全局'],
+  python_pip: ['pythonpip', 'python', 'pip'],
+  rust_bun_uv: ['rustbunuv', 'rust', 'bun', 'uv'],
+  self_updating: ['selfupdating', 'selfupdate', '独立更新工具', '独立更新'],
+};
+
+/** Lowercased, punctuation-free manager token (`Python / pip` -> `pythonpip`). */
+function managerToken(value) {
+  if (typeof value !== 'string' || !value) return '';
+  return value
+    .toLowerCase()
+    .replace(/\s+/g, '')
+    .replace(/[^a-z0-9\u4e00-\u9fa5]/g, '');
+}
+
+/** Text of a possibly missing degraded field, or null. */
+function degradedText(value) {
+  if (typeof value === 'string' && value) return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return null;
+}
+
+/**
+ * Readable label for the Host's degraded reason code.
+ *
+ * @param reason - reason code (`latest-unchecked`, `skipped`, ...).
+ * @returns the label, the raw reason for unknown codes, or `未完成核对`.
+ */
+export function degradedReasonLabel(reason) {
+  if (typeof reason !== 'string' || !reason) return DEGRADED_REASON_LABELS.unknown;
+  return DEGRADED_REASON_LABELS[reason] || reason;
+}
+
+/**
+ * Whether a Host `degraded[].manager` value refers to one ecosystem block.
+ *
+ * The Host emits report keys (`python_pip`) for most reasons, but skipped
+ * entries carry the ecosystem name before the colon (`Python/pip: ...`), so the
+ * match is tolerant over keys, titles and a small alias table.
+ *
+ * @param manager - the degraded manager value (anything).
+ * @param blockKey - one of the MANAGERS keys.
+ * @returns whether the block is affected.
+ */
+export function degradedManagerMatches(manager, blockKey) {
+  const token = managerToken(manager);
+  if (!token) return false;
+  const spec = MANAGERS.find((entrySpec) => entrySpec.key === blockKey);
+  if (!spec) return false;
+  const candidates = [
+    ...(MANAGER_ALIASES[blockKey] || []),
+    managerToken(spec.title),
+    managerToken(blockKey),
+  ].filter(Boolean);
+  return candidates.some((candidate) => token === candidate || token.includes(candidate) || candidate.includes(token));
+}
+
+/**
+ * Readable ecosystem label for a Host `degraded[].manager` value.
+ *
+ * @param manager - the degraded manager value (anything).
+ * @returns the report block title when it matches, else the raw value/未知生态.
+ */
+export function degradedManagerLabel(manager) {
+  for (const spec of MANAGERS) {
+    if (degradedManagerMatches(manager, spec.key)) return spec.title;
+  }
+  if (manager === 'unknown') return '未知生态';
+  if (typeof manager === 'string' && manager) return manager;
+  return '未知生态';
+}
+
+/**
+ * Normalize one Host degraded entry (anything) into a display record.
+ *
+ * @param entry - string or `{manager, reason, detail}` (missing/torn tolerated).
+ * @returns `{manager, reason, reasonLabel, detail}` or null when unusable.
+ */
+export function normalizeDegradedEntry(entry) {
+  if (entry == null) return null;
+  if (typeof entry === 'string' && entry) {
+    return {
+      manager: 'unknown',
+      reason: 'skipped',
+      reasonLabel: DEGRADED_REASON_LABELS.skipped,
+      detail: entry,
+    };
+  }
+  if (typeof entry !== 'object' || Array.isArray(entry)) return null;
+  const manager = degradedText(entry.manager) || 'unknown';
+  const reason = degradedText(entry.reason) || 'unknown';
+  const detail = degradedText(entry.detail) || degradedText(entry.message) || degradedText(entry.detailText) || '';
+  return { manager, reason, reasonLabel: degradedReasonLabel(reason), detail };
+}
+
+/**
+ * Normalize a Host degraded array, dropping unusable entries and duplicates.
+ *
+ * @param value - the Host `degraded` field (any type).
+ * @returns normalized entries, never null.
+ */
+export function normalizeDegraded(value) {
+  const entries = [];
+  const seen = new Set();
+  for (const raw of asArray(value)) {
+    const entry = normalizeDegradedEntry(raw);
+    if (!entry) continue;
+    const key = `${entry.manager}\u0000${entry.reason}\u0000${entry.detail}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    entries.push(entry);
+  }
+  return entries;
+}
+
+/** The ecosystem name before the first colon in a skipped line, or unknown. */
+function skippedManagerOf(text) {
+  if (typeof text !== 'string' || !text) return 'unknown';
+  const head = text.split(/[:：]/)[0].trim();
+  if (!head || head === text.trim()) return 'unknown';
+  return head;
+}
+
+/**
+ * Entries for the panel's degraded banner (CONTRACT.md §v2.9).
+ *
+ * Host-provided `degraded` entries are used as-is; a report's `skipped` lines
+ * are also surfaced as `skipped` entries, deduplicated against Host entries that
+ * already describe the same line (the panel keeps its separate 「未检查」 line).
+ *
+ * @param report - the Host report (anything; null tolerated).
+ * @param extraDegraded - the Host degraded array from the response/summary.
+ * @returns normalized, deduplicated entries.
+ */
+export function degradedBannerEntries(report, extraDegraded) {
+  const merged = normalizeDegraded([...normalizeDegraded(extraDegraded), ...normalizeDegraded(asRecord(report).degraded)]);
+  for (const text of skippedChecks(report)) {
+    const covered = merged.some((entry) => entry.reason === 'skipped'
+      && entry.detail
+      && (entry.detail === text || entry.detail.includes(text) || text.includes(entry.detail)));
+    if (covered) continue;
+    merged.push({
+      manager: skippedManagerOf(text),
+      reason: 'skipped',
+      reasonLabel: DEGRADED_REASON_LABELS.skipped,
+      detail: text,
+    });
+  }
+  return normalizeDegraded(merged);
+}
+
+/**
+ * The degraded entries that affect one ecosystem block.
+ *
+ * @param entries - normalized entries (anything; null tolerated).
+ * @param block - a block from {@link groupReport}.
+ * @returns the entries whose manager matches that block.
+ */
+export function degradedEntriesForBlock(entries, block) {
+  const key = block && typeof block === 'object' ? block.key : null;
+  if (!key) return [];
+  return asArray(entries).filter((entry) => entry && degradedManagerMatches(entry.manager, key));
+}
+
+/**
+ * Normalize `/snapshot.degradedRun` (CONTRACT.md §v2.9).
+ *
+ * @param value - `{checkedAt, degraded}` or anything.
+ * @returns `{checkedAt, degraded, mode, elapsedMs}` or null.
+ */
+export function normalizeDegradedRun(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = asRecord(value);
+  const degraded = normalizeDegraded(record.degraded);
+  const checkedAt = typeof record.checkedAt === 'string' && record.checkedAt ? record.checkedAt : null;
+  if (!degraded.length && !checkedAt) return null;
+  return {
+    checkedAt,
+    degraded,
+    mode: typeof record.mode === 'string' && record.mode ? record.mode : null,
+    elapsedMs: typeof record.elapsedMs === 'number' && Number.isFinite(record.elapsedMs) ? record.elapsedMs : null,
+  };
+}
+
 /**
  * Localized report timestamp, or a stable placeholder for missing/bad input.
  *

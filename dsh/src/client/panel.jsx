@@ -37,6 +37,9 @@ import {
   KIND_TOOL,
   SUMMARY_FIELDS,
   candidateBelowCurrent,
+  degradedBannerEntries,
+  degradedEntriesForBlock,
+  degradedManagerLabel,
   formatDuration,
   formatScope,
   formatTimestamp,
@@ -234,6 +237,35 @@ const S = {
   },
   riskValue: { fontSize: '14px', fontWeight: 600 },
   riskNote: { color: MUTED, fontSize: '11px' },
+  riskAnnot: { color: WARN_COLOR, fontSize: '11px', margin: 0 },
+  degradedBanner: {
+    border: `1px solid ${WARN_COLOR}`,
+    borderRadius: '6px',
+    padding: '8px 12px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '4px',
+    fontSize: '12px',
+  },
+  degradedTitle: { margin: 0, fontWeight: 600, color: WARN_COLOR },
+  degradedNote: { margin: 0, color: MUTED },
+  degradedList: { margin: 0, paddingLeft: '18px', display: 'flex', flexDirection: 'column', gap: '2px' },
+  degradedTag: {
+    border: `1px solid ${WARN_COLOR}`,
+    borderRadius: '999px',
+    padding: '1px 9px',
+    fontSize: '11px',
+    color: WARN_COLOR,
+    whiteSpace: 'nowrap',
+  },
+  degradedRun: {
+    border: `1px solid ${WARN_COLOR}`,
+    borderRadius: '6px',
+    padding: '8px 12px',
+    color: WARN_COLOR,
+    fontSize: '12px',
+    margin: 0,
+  },
   meta: { color: MUTED, fontSize: '12px', display: 'flex', flexWrap: 'wrap', gap: '12px', margin: 0 },
   modeNote: {
     color: WARN_COLOR,
@@ -480,7 +512,8 @@ function ToolCard({ item, kind }) {
  * (CONTRACT.md §v2.8); the risk cells stay read-only because dependencies are
  * hidden while a tool filter is active. Risk cells render only when non-zero.
  */
-function SummaryBar({ counts, filter, onSelect }) {
+function SummaryBar({ counts, filter, onSelect, degradedCount = 0 }) {
+  const hasRisk = DEP_RISK_FIELDS.some(([field]) => counts[field] > 0);
   return (
     <>
       <div style={S.summary} role="group" aria-label="汇总计数，点击卡片可筛选工具列表">
@@ -500,7 +533,7 @@ function SummaryBar({ counts, filter, onSelect }) {
           );
         })}
       </div>
-      {DEP_RISK_FIELDS.some(([field]) => counts[field] > 0) ? (
+      {hasRisk ? (
         <div style={S.riskBar}>
           {DEP_RISK_FIELDS.filter(([field]) => counts[field] > 0).map(([field, label]) => (
             <div key={field} style={S.riskCell}>
@@ -509,7 +542,17 @@ function SummaryBar({ counts, filter, onSelect }) {
             </div>
           ))}
           <span style={S.riskNote}>依赖层风险（不计入上方工具计数）</span>
+          {degradedCount > 0 ? (
+            <span style={S.riskAnnot} data-dsh-cli-doctor-degraded-risk="">
+              不含未核对生态
+            </span>
+          ) : null}
         </div>
+      ) : null}
+      {degradedCount > 0 && !hasRisk ? (
+        <p style={S.riskAnnot} data-dsh-cli-doctor-degraded-risk="">
+          依赖冲突 / 待核验统计不含未核对生态。
+        </p>
       ) : null}
     </>
   );
@@ -522,7 +565,7 @@ function SummaryBar({ counts, filter, onSelect }) {
  * the dependency layer is hidden (CONTRACT.md §v2.8) and the head shows
  * 「匹配 N / 共 M」 against the block's full tool count.
  */
-function EcosystemBlock({ block, filterActive }) {
+function EcosystemBlock({ block, filterActive, degradedEntries = [] }) {
   return (
     <section style={S.section}>
       <div style={S.sectionHead}>
@@ -535,6 +578,15 @@ function EcosystemBlock({ block, filterActive }) {
           </span>
         )}
         <span style={{ ...S.sectionCount, color: 'inherit' }}>{`有可用更新 ${block.updateCount}`}</span>
+        {degradedEntries.length ? (
+          <span
+            style={S.degradedTag}
+            data-dsh-cli-doctor-degraded-block={block.key}
+            title={degradedEntries.map((entry) => `${degradedManagerLabel(entry.manager)}：${entry.reasonLabel}`).join('；')}
+          >
+            {`降级 · ${degradedEntries.length} 项未核对`}
+          </span>
+        ) : null}
       </div>
       <p style={S.layerLabel}>工具类</p>
       {block.tools.length ? (
@@ -582,6 +634,7 @@ export function CliDoctorPanel() {
     phase, report, checkedAt, mode, error, waitedMs, version,
     bootstrapping, bootstrapped, bootError, autoCheck, autoStarted, stale, snapshotAgeMs, ttlMs,
     notice, cancelling, runReason, summaryFilter,
+    degraded, degradedCount, degradedRun,
   } = state;
 
   const [copyFeedback, setCopyFeedback] = useState(null);
@@ -624,6 +677,14 @@ export function CliDoctorPanel() {
     const found = SUMMARY_FIELDS.find(([field]) => field === summaryFilter);
     return found ? found[1] : null;
   }, [summaryFilter]);
+  // CONTRACT.md §v2.9: degraded entries for the banner (Host entries + the
+  // report's skipped lines, deduplicated) and the per-ecosystem marks.
+  const degradedBanner = useMemo(() => degradedBannerEntries(report, degraded), [report, degraded]);
+  const degradedByBlock = useMemo(() => {
+    const map = {};
+    for (const block of counts.blocks) map[block.key] = degradedEntriesForBlock(degraded, block);
+    return map;
+  }, [counts.blocks, degraded]);
   const running = phase === 'running';
   const stateLabel = STATE_LABELS[phase] || STATE_LABELS.idle;
   const effectiveCheckedAt = checkedAt || (report && typeof report.generated_at === 'string' ? report.generated_at : null);
@@ -649,6 +710,7 @@ export function CliDoctorPanel() {
     mode,
     elapsedMs: report && Number.isFinite(report.elapsed_ms) ? report.elapsed_ms : null,
     stale: expired,
+    degraded,
     now: Date.now(),
   };
   const onCopy = async (kind) => {
@@ -767,6 +829,12 @@ export function CliDoctorPanel() {
           </p>
         ) : null}
 
+        {degradedRun ? (
+          <p style={S.degradedRun} role="status" data-dsh-cli-doctor-degraded-run="">
+            {`最近一次检查已降级，当前显示的是上一次完整结果${degradedRun.checkedAt ? `（降级检查：${relativeTime(degradedRun.checkedAt)}）` : ''}。`}
+          </p>
+        ) : null}
+
         {copyFallback ? (
           <div style={S.copyPanel} data-dsh-cli-doctor-copy="">
             <p style={S.copyHint}>
@@ -811,7 +879,22 @@ export function CliDoctorPanel() {
 
         {report ? (
           <>
-            <SummaryBar counts={counts} filter={summaryFilter} onSelect={setSummaryFilter} />
+            <SummaryBar counts={counts} filter={summaryFilter} onSelect={setSummaryFilter} degradedCount={degradedCount} />
+            {degradedCount > 0 ? (
+              <div style={S.degradedBanner} role="status" data-dsh-cli-doctor-degraded="">
+                <p style={S.degradedTitle}>{`降级提示：本次检查有 ${degradedCount} 项核对未完成`}</p>
+                <p style={S.degradedNote}>该生态未联网核对，不计入冲突/待核验结论。</p>
+                {degradedBanner.length ? (
+                  <ul style={S.degradedList}>
+                    {degradedBanner.map((entry, index) => (
+                      <li key={`${index}-${entry.manager}-${entry.reason}`}>
+                        {`${degradedManagerLabel(entry.manager)}：${entry.reasonLabel}${entry.detail ? `（${entry.detail}）` : ''}`}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
             <ModeNote mode={mode} />
             {expired ? (
               <p style={S.expired} role="status">
@@ -838,7 +921,12 @@ export function CliDoctorPanel() {
             ) : null}
             {blocks.length ? (
               blocks.map((block) => (
-                <EcosystemBlock key={block.key} block={block} filterActive={Boolean(summaryFilter)} />
+                <EcosystemBlock
+                  key={block.key}
+                  block={block}
+                  filterActive={Boolean(summaryFilter)}
+                  degradedEntries={degradedByBlock[block.key] || []}
+                />
               ))
             ) : (
               <div style={S.emptyState}>

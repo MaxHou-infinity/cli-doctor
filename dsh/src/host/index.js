@@ -33,6 +33,17 @@
  * and corrupt-file handling never throw; write failures only log. Tests inject
  * `dataDir` or `persist:false` and therefore never touch the real `~/.dsh`.
  *
+ * Degradation (CONTRACT.md §v2.9): `degradeReport(report)` derives
+ * `[{manager, reason, detail}]`; the summary carries `degraded`/`degradedCount`.
+ * A degraded run never overwrites a healthy snapshot — the healthy snapshot is
+ * kept and the run is reported as `GET /snapshot.degradedRun` plus recorded in
+ * `lastDegraded` on disk. `GET /status.running` exposes `phase`/`stage` derived
+ * from the checker's stderr markers (never a fabricated percentage).
+ *
+ * Configuration (CONTRACT.md §v2.10): `pypiIndex` appends `--pypi-index <url>`,
+ * `pipTimeoutMs` is exported to the child as `CLICHR_PIP_TIMEOUT_MS` (default
+ * 90000).
+ *
  * The route is fenced three ways (see isTrustedRequest): a loopback socket
  * address, a loopback Host authority, and a browser same-origin marker. The
  * marker branch that accepts the `dsh-auth-*` cookie exists because the DSH
@@ -43,8 +54,9 @@
  * Testing seams (all optional, defaults are the production values): `spawn`,
  * `execPath`, `checkPath`, `checkTimeoutMs` / `timeoutMs`, `maxOutputBytes`,
  * `killGraceMs`, `dataDir`, `persist`, `autoCheck`, `staleAfterHours`,
- * `keepHistory` and `logger` may be passed through the plugin config object so
- * tests never run a real diagnosis and never write the user's harness home.
+ * `keepHistory`, `pypiIndex`, `pipTimeoutMs` and `logger` may be passed through
+ * the plugin config object so tests never run a real diagnosis and never write
+ * the user's harness home.
  *
  * @module dsh-cli-doctor/host
  */
@@ -100,6 +112,31 @@ const MAX_HISTORY_LIMIT = 100
 
 /** How long a terminated child may take to exit before SIGKILL. */
 const DEFAULT_KILL_GRACE_MS = 5 * 1000
+
+/** Default single-attempt timeout for the pip outdated comparison (CLICHR_PIP_TIMEOUT_MS). */
+const DEFAULT_PIP_TIMEOUT_MS = 90 * 1000
+
+/** /status stage text bound (CONTRACT.md §v2.9). */
+const MAX_STAGE_CHARS = 120
+
+/** Summary degradation detail bound, keeping the extended summary near 1 KB. */
+const MAX_DEGRADE_DETAIL_CHARS = 200
+
+/** stderr phase markers emitted by the shared checker (CONTRACT.md §v2.9). */
+const STAGE_MARKERS = [
+  { needle: '[brew] 刷新 formula 索引', phase: 'brew-update' },
+  { needle: '[pip] 正在比对', phase: 'pip-outdated' },
+  { needle: '[pip] 主源失败，切换清华镜像', phase: 'pip-mirror-fallback' },
+]
+
+/** Skip labels that name a manager although they are not the manager key itself. */
+const SKIPPED_MANAGER_ALIASES = {
+  homebrew: ['homebrew', 'brew'],
+  npm_global: ['npm'],
+  python_pip: ['python', 'pip'],
+  rust_bun_uv: ['rust', 'bun', 'uv'],
+  self_updating: ['self-updating', 'self updating', '独立更新', '独立'],
+}
 
 /** On-disk state format version. A different value is ignored, never migrated. */
 const STATE_SCHEMA_VERSION = 1
@@ -367,6 +404,10 @@ function resolveOptions(config) {
     keepHistory: Number.isFinite(cfg.keepHistory) && cfg.keepHistory >= 0
       ? Math.min(Math.floor(cfg.keepHistory), MAX_HISTORY_LIMIT)
       : DEFAULT_KEEP_HISTORY,
+    pypiIndex: typeof cfg.pypiIndex === 'string' && cfg.pypiIndex.trim() !== ''
+      ? cfg.pypiIndex.trim()
+      : null,
+    pipTimeoutMs: positiveNumber(cfg.pipTimeoutMs, DEFAULT_PIP_TIMEOUT_MS),
     dataDir: typeof cfg.dataDir === 'string' && cfg.dataDir !== '' ? path.resolve(cfg.dataDir) : defaultDataDir(),
     persist: cfg.persist !== false,
     autoCheck: autoCheckOverride() ?? autoCheck,
@@ -460,6 +501,108 @@ function recommendationTone(item, kind) {
   return 'recommended'
 }
 
+/** Trim one degradation detail so the extended summary stays bounded. */
+function clampDegradeDetail(text) {
+  const detail = typeof text === 'string' ? text.trim() : ''
+  if (detail === '') return undefined
+  return detail.length > MAX_DEGRADE_DETAIL_CHARS
+    ? `${detail.slice(0, MAX_DEGRADE_DETAIL_CHARS - 1)}…`
+    : detail
+}
+
+/** Whether a `skipped` label names this manager (the keys are not the labels). */
+function skippedMentionsManager(skipped, managerKey) {
+  const aliases = SKIPPED_MANAGER_ALIASES[managerKey] ?? [managerKey]
+  const haystack = skipped.join('\n').toLowerCase()
+  return aliases.some(alias => haystack.includes(alias.toLowerCase()))
+}
+
+/**
+ * Pure degradation detector over a `check.js --json` report (CONTRACT.md
+ * §v2.9): report a manager whose latest/dependency check did not run, a manager
+ * that was hit but produced no coverage without saying why, and every explicit
+ * `skipped` reason. Returns `[{manager, reason, detail}]` in stable order.
+ *
+ * Rules:
+ *   - `manager.latest_checked === false` → `latest-unchecked` (detail prefers `mirror_used`).
+ *   - `manager.dependency_checked === false` → `dependency-unchecked`.
+ *   - manager present with empty `tools` + `deps` and no `skipped` mention → `empty-coverage`.
+ *   - each non-empty `skipped` entry → `skipped` (manager = text before `:` or `unknown`).
+ *
+ * @param report - anything; a missing/foreign report yields `[]`.
+ * @returns plain, JSON-serializable degradation entries.
+ */
+export function degradeReport(report) {
+  const source = asRecord(report)
+  const managers = asRecord(source.managers)
+  const skipped = asArray(source.skipped)
+    .filter(entry => typeof entry === 'string' && entry.trim() !== '')
+    .map(entry => entry.trim())
+  const degraded = []
+
+  for (const key of MANAGERS) {
+    const manager = managers[key]
+    if (!manager || typeof manager !== 'object' || Array.isArray(manager)) continue
+    const tools = asArray(manager.tools)
+    const deps = asArray(manager.deps)
+    if (manager.latest_checked === false) {
+      const mirror = typeof manager.mirror_used === 'string' ? manager.mirror_used.trim() : ''
+      degraded.push({
+        manager: key,
+        reason: 'latest-unchecked',
+        detail: clampDegradeDetail(
+          mirror !== ''
+            ? `未核对最新版本（主源或镜像不可达：${mirror}）`
+            : '未核对最新版本（latest_checked=false）',
+        ),
+      })
+    }
+    if (manager.dependency_checked === false) {
+      degraded.push({
+        manager: key,
+        reason: 'dependency-unchecked',
+        detail: clampDegradeDetail('依赖影响检查未完成（dependency_checked=false）'),
+      })
+    }
+    if (tools.length === 0 && deps.length === 0 && !skippedMentionsManager(skipped, key)) {
+      degraded.push({
+        manager: key,
+        reason: 'empty-coverage',
+        detail: clampDegradeDetail('该生态未命中任何工具或依赖，且 skipped 未说明原因'),
+      })
+    }
+  }
+
+  for (const entry of skipped) {
+    const colon = entry.indexOf(':')
+    const prefix = colon === -1 ? '' : entry.slice(0, colon).trim()
+    degraded.push({
+      manager: prefix === '' ? 'unknown' : prefix,
+      reason: 'skipped',
+      detail: clampDegradeDetail(entry),
+    })
+  }
+  return degraded
+}
+
+/** Degraded-count view of one summary, tolerant of older summaries. */
+function degradedCountOfSummary(summary) {
+  const record = asRecord(summary)
+  if (Number.isFinite(record.degradedCount)) return record.degradedCount
+  return asArray(record.degraded).length
+}
+
+/** Fill the v2.9 degradation fields on a summary that predates them. */
+function normalizeSummary(summary) {
+  const record = asRecord(summary)
+  const degraded = Array.isArray(record.degraded) ? record.degraded : []
+  return {
+    ...record,
+    degraded,
+    degradedCount: Number.isFinite(record.degradedCount) ? record.degradedCount : degraded.length,
+  }
+}
+
 /**
  * Derive the bounded v2 summary from a `check.js --json` report.
  *
@@ -502,6 +645,7 @@ function summarizeReport(report, checkedAt, mode) {
   }
 
   const generatedAt = typeof asRecord(report).generated_at === 'string' ? report.generated_at : null
+  const degraded = degradeReport(report)
   return {
     toolCount,
     depCount,
@@ -511,6 +655,8 @@ function summarizeReport(report, checkedAt, mode) {
     unknownCount,
     conflictCount,
     uncertainCount,
+    degraded,
+    degradedCount: degraded.length,
     generatedAt,
     checkedAt,
     mode,
@@ -552,6 +698,37 @@ function sanitizeHistoryEntry(value) {
   }
 }
 
+/** Parse-time guard for a serialized degradation list. */
+function sanitizeDegraded(value) {
+  if (!Array.isArray(value)) return []
+  const degraded = []
+  for (const entry of value) {
+    const record = asRecord(entry)
+    if (typeof record.manager !== 'string' || record.manager === '') continue
+    if (typeof record.reason !== 'string' || record.reason === '') continue
+    const clean = { manager: record.manager, reason: record.reason }
+    if (typeof record.detail === 'string' && record.detail !== '') clean.detail = record.detail
+    degraded.push(clean)
+  }
+  return degraded
+}
+
+/** Parse-time guard for the protected-run record (`lastDegraded`). */
+function sanitizeLastDegraded(value) {
+  const record = asRecord(value)
+  if (typeof record.checkedAt !== 'string' || record.checkedAt === '') return null
+  if (record.mode !== 'fast' && record.mode !== 'full') return null
+  if (!Number.isFinite(record.elapsedMs) || record.elapsedMs < 0) return null
+  if (!record.report || typeof record.report !== 'object' || Array.isArray(record.report)) return null
+  return {
+    checkedAt: record.checkedAt,
+    mode: record.mode,
+    elapsedMs: record.elapsedMs,
+    degraded: sanitizeDegraded(record.degraded),
+    report: record.report,
+  }
+}
+
 /**
  * Load `<dataDir>/state.json` into memory. Corrupt, absent or unsupported files
  * are ignored and the plugin starts empty; this function never throws and stays
@@ -585,7 +762,9 @@ function loadState(state) {
   state.history = history
     .map(sanitizeHistoryEntry)
     .filter(entry => entry !== null)
+    .map(entry => ({ ...entry, summary: normalizeSummary(entry.summary) }))
     .slice(0, options.keepHistory)
+  state.lastDegraded = sanitizeLastDegraded(parsed.lastDegraded)
 }
 
 /**
@@ -608,10 +787,20 @@ function persistState(state) {
           mode: state.snapshot.mode,
           elapsedMs: state.snapshot.elapsedMs,
         }
+    const lastDegraded = state.lastDegraded === null || state.lastDegraded === undefined
+      ? null
+      : {
+          checkedAt: state.lastDegraded.checkedAt,
+          mode: state.lastDegraded.mode,
+          elapsedMs: state.lastDegraded.elapsedMs,
+          degraded: state.lastDegraded.degraded,
+          report: state.lastDegraded.report,
+        }
     const payload = JSON.stringify({
       schemaVersion: STATE_SCHEMA_VERSION,
       snapshot,
       history: state.history,
+      lastDegraded,
     })
     tempPath = path.join(
       options.dataDir,
@@ -638,20 +827,39 @@ function persistState(state) {
 /* diagnosis subprocess                                                       */
 /* -------------------------------------------------------------------------- */
 
-/** Merge the diagnosis environment hygiene without overriding explicit values. */
-function diagnosisEnv(baseEnv) {
+/**
+ * Merge the diagnosis environment: v2.2 hygiene (explicit user values win) plus
+ * the v2.10 pip timeout passthrough (`CLICHR_PIP_TIMEOUT_MS`, plugin config wins
+ * because the resolved option is the documented source of truth).
+ */
+function diagnosisEnv(baseEnv, options) {
   const source = baseEnv !== null && typeof baseEnv === 'object' ? baseEnv : {}
   const env = { ...source }
   for (const [key, value] of Object.entries(CHILD_ENV_HYGIENE)) {
     if (env[key] === undefined) env[key] = value
   }
+  env.CLICHR_PIP_TIMEOUT_MS = String(options.pipTimeoutMs)
   return env
 }
 
-/** Argument vector for one diagnosis, per CONTRACT v2 §v2.2. */
-function diagnosisArgs(mode) {
-  if (mode === 'fast') return ['--json', '--fast', '--no-update']
-  return ['--json', '--no-update']
+/** Argument vector for one diagnosis, per CONTRACT v2 §v2.2 and §v2.10. */
+function diagnosisArgs(mode, options) {
+  const args = mode === 'fast' ? ['--json', '--fast', '--no-update'] : ['--json', '--no-update']
+  if (typeof options.pypiIndex === 'string' && options.pypiIndex !== '') {
+    args.push('--pypi-index', options.pypiIndex)
+  }
+  return args
+}
+
+/** The phase marker a stderr line belongs to, or null. The last marker wins. */
+function phaseFromLine(line) {
+  let matched = null
+  for (const marker of STAGE_MARKERS) {
+    const index = line.indexOf(marker.needle)
+    if (index === -1) continue
+    if (matched === null || index > matched.index) matched = { phase: marker.phase, index }
+  }
+  return matched === null ? null : matched.phase
 }
 
 /** Timers in the plugin are unref'd so tests and shutdowns cannot hang on them. */
@@ -683,6 +891,9 @@ function createRun(mode) {
     timeoutTimer: null,
     killTimer: null,
     elapsedMs: null,
+    phase: 'running',
+    stage: null,
+    stderrLineBuffer: '',
   }
   run.promise = new Promise((resolve) => { run.resolve = resolve })
   return run
@@ -697,9 +908,9 @@ function startDiagnosis(run, state, mode) {
   const options = state.options
   let child
   try {
-    child = options.spawn(options.execPath, [options.checkPath, ...diagnosisArgs(mode)], {
+    child = options.spawn(options.execPath, [options.checkPath, ...diagnosisArgs(mode, options)], {
       cwd: options.pkgRoot,
-      env: diagnosisEnv(process.env),
+      env: diagnosisEnv(process.env, options),
       ...(process.platform === 'win32' ? {} : { detached: true }),
     })
   } catch (error) {
@@ -736,6 +947,19 @@ function startDiagnosis(run, state, mode) {
     stderrBytes += buffer.length
     while (stderrChunks.length > 1 && stderrBytes - stderrChunks[0].length > MAX_STDERR_BYTES) {
       stderrBytes -= stderrChunks.shift().length
+    }
+    // Derive /status.phase + stage from the checker's own stderr markers. Only
+    // markers are trusted — never a fabricated percentage (CONTRACT.md §v2.9).
+    const lines = (run.stderrLineBuffer + buffer.toString('utf8')).split('\n')
+    run.stderrLineBuffer = lines.pop() ?? ''
+    if (run.stderrLineBuffer.length > 8192) run.stderrLineBuffer = run.stderrLineBuffer.slice(-1024)
+    for (const rawLine of lines) {
+      const line = rawLine.trim()
+      if (line === '') continue
+      const phase = phaseFromLine(line)
+      if (phase === null) continue
+      run.phase = phase
+      run.stage = line.length > MAX_STAGE_CHARS ? line.slice(0, MAX_STAGE_CHARS) : line
     }
   }
 
@@ -788,26 +1012,61 @@ function failRun(run, state, code, detail) {
   settleRun(run, state, { ok: false, code, detail })
 }
 
-/** Settle a run with a successful report: snapshot, history, persistence. */
+/**
+ * Settle a run with a successful report: degradation detection, snapshot
+ * protection, history, persistence.
+ *
+ * Snapshot protection (CONTRACT.md §v2.9): when this run is degraded but the
+ * current snapshot is healthy, keep the healthy snapshot and remember the run
+ * in `lastDegraded` (the panel then shows the older complete result plus a
+ * banner). A healthy run — or a degraded run with no healthy snapshot to
+ * protect — replaces the snapshot as before.
+ */
 function succeedRun(run, state, report) {
   const options = state.options
   run.elapsedMs = Date.now() - run.startedAtMs
   const checkedAt = new Date().toISOString()
+  const degraded = degradeReport(report)
   const summary = summarizeReport(report, checkedAt, run.mode)
-  state.snapshot = {
+  const result = {
+    ok: true,
     report,
     checkedAt,
     mode: run.mode,
     elapsedMs: run.elapsedMs,
-    summary,
+    degraded,
+    degradedCount: degraded.length,
   }
+
+  const current = state.snapshot
+  const hasHealthySnapshot = current !== null && current !== undefined &&
+    degradedCountOfSummary(current.summary) === 0
+  if (degraded.length > 0 && hasHealthySnapshot) {
+    state.lastDegraded = {
+      checkedAt,
+      mode: run.mode,
+      elapsedMs: run.elapsedMs,
+      degraded,
+      report,
+    }
+  } else {
+    state.snapshot = {
+      report,
+      checkedAt,
+      mode: run.mode,
+      elapsedMs: run.elapsedMs,
+      summary,
+    }
+    state.lastDegraded = null
+  }
+
   if (options.keepHistory > 0) {
     state.history = [
       { checkedAt, mode: run.mode, elapsedMs: run.elapsedMs, summary },
       ...state.history,
     ].slice(0, options.keepHistory)
   }
-  settleRun(run, state, { ok: true, report })
+  settleRun(run, state, result)
   persistState(state)
 }
 
@@ -865,9 +1124,13 @@ function waiterBody(run, state, waiter) {
     return {
       ok: true,
       report: run.result.report,
-      checkedAt: state.snapshot === null ? null : state.snapshot.checkedAt,
-      mode: run.mode,
-      elapsedMs: run.elapsedMs,
+      checkedAt: run.result.checkedAt ?? (state.snapshot === null ? null : state.snapshot.checkedAt),
+      mode: run.result.mode ?? run.mode,
+      elapsedMs: run.result.elapsedMs ?? run.elapsedMs,
+      degraded: Array.isArray(run.result.degraded) ? run.result.degraded : [],
+      degradedCount: Number.isFinite(run.result.degradedCount)
+        ? run.result.degradedCount
+        : (Array.isArray(run.result.degraded) ? run.result.degraded.length : 0),
       cache: waiter.cache,
       shared: waiter.cache === 'attached',
     }
@@ -987,14 +1250,17 @@ function isStale(state, ageMs) {
   return ageMs === null || ageMs >= state.options.ttlMs
 }
 
-/** The `lastCheck` object shared by /health and /status. */
+/** The `lastCheck` object shared by /health and /status (degradation included). */
 function lastCheckOf(state) {
   const snapshot = state.snapshot
   if (snapshot === null || snapshot === undefined) return null
+  const summary = normalizeSummary(snapshot.summary)
   return {
     checkedAt: snapshot.checkedAt,
     mode: snapshot.mode,
     ageMs: ageMsOf(snapshot.checkedAt),
+    degraded: summary.degraded,
+    degradedCount: summary.degradedCount,
   }
 }
 
@@ -1010,10 +1276,20 @@ function snapshotOf(state, includeReport) {
     elapsedMs: snapshot.elapsedMs,
     ageMs,
     stale,
-    summary: { ...snapshot.summary, stale },
+    summary: { ...normalizeSummary(snapshot.summary), stale },
   }
   if (includeReport) payload.report = snapshot.report
   return payload
+}
+
+/** The protected degraded run shown next to an older healthy snapshot, or null. */
+function degradedRunOf(state) {
+  const last = state.lastDegraded
+  if (last === null || last === undefined) return null
+  return {
+    checkedAt: last.checkedAt,
+    degraded: Array.isArray(last.degraded) ? last.degraded : [],
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1119,6 +1395,7 @@ function dispatch(req, res, state) {
       snapshot: snapshotOf(state, url.searchParams.get('full') === '1'),
       busy: state.inflight !== null,
       cache: { ttlMs: state.options.ttlMs, autoCheck: state.options.autoCheck },
+      degradedRun: degradedRunOf(state),
     }, isHead(req))
     return
   }
@@ -1137,6 +1414,8 @@ function dispatch(req, res, state) {
             elapsedMs: Date.now() - run.startedAtMs,
             mode: run.mode,
             waiters: run.waiters.size,
+            phase: run.phase ?? 'running',
+            stage: run.stage ?? null,
           },
       lastCheck: lastCheckOf(state),
       cache: { ttlMs: state.options.ttlMs },
@@ -1154,7 +1433,7 @@ function dispatch(req, res, state) {
         checkedAt: entry.checkedAt,
         mode: entry.mode,
         elapsedMs: entry.elapsedMs,
-        summary: entry.summary,
+        summary: normalizeSummary(entry.summary),
       })),
     }, isHead(req))
     return
@@ -1200,6 +1479,8 @@ function handleCheck(req, res, state, url) {
         checkedAt: snapshot.checkedAt,
         mode: snapshot.mode,
         elapsedMs: snapshot.elapsedMs,
+        degraded: normalizeSummary(snapshot.summary).degraded,
+        degradedCount: normalizeSummary(snapshot.summary).degradedCount,
         cache: 'hit',
         shared: false,
       })
@@ -1239,6 +1520,7 @@ export function apply(ctx, config) {
     options,
     snapshot: null,
     history: [],
+    lastDegraded: null,
     inflight: null,
     persistSequence: 0,
   }

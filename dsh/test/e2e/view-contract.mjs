@@ -461,7 +461,8 @@ for (const [label, needle] of [
   ['steady tool name', 'steady-tool'],
   ['skipped section', '## 未检查项与降级说明'],
   ['skipped check', '未检查：brew services'],
-  ['degraded note', '降级：python_pip：PATH 缺少 pip'],
+  ['degraded section for report-level entries', '### 降级项（1）'],
+  ['degraded entry for report-level entries', '- Python / pip：未完成核对 — PATH 缺少 pip'],
   ['semantics section', '## 状态与建议语义'],
   ['read-only section', '## 只读说明'],
   ['source section', '## 数据来源'],
@@ -506,6 +507,120 @@ eq('failed copy text is readable', true, CLIPBOARD_FAILED_TEXT.includes('剪贴�
 let neverThrew = true
 try { await copyText(null, { clipboard: null }); await copyText(undefined, { clipboard: { writeText: async () => {} } }) } catch { neverThrew = false }
 eq('copyText never throws', true, neverThrew)
+
+
+/* ------------------------------------- M1 degraded display helpers (v2.9) --- */
+
+process.stdout.write('\n---- degraded display helpers (v2.9) ----\n')
+eq('DEGRADED_REASON_LABELS has the five host reasons',
+  'latest-unchecked,dependency-unchecked,empty-coverage,skipped,unknown',
+  Object.keys(view.DEGRADED_REASON_LABELS || {}).join(','))
+eq('latest-unchecked label', '未联网核对最新版本', view.degradedReasonLabel('latest-unchecked'))
+eq('dependency-unchecked label', '依赖关系未检查', view.degradedReasonLabel('dependency-unchecked'))
+eq('empty-coverage label', '未发现工具或依赖', view.degradedReasonLabel('empty-coverage'))
+eq('skipped label', '跳过检查', view.degradedReasonLabel('skipped'))
+eq('unknown reason renders verbatim', 'a-new-reason', view.degradedReasonLabel('a-new-reason'))
+eq('missing reason falls back', '未完成核对', view.degradedReasonLabel(null))
+eq('python_pip manager label', 'Python / pip', view.degradedManagerLabel('python_pip'))
+eq('skipped-prefix manager label', 'Python / pip', view.degradedManagerLabel('Python/pip'))
+eq('homebrew manager label', 'Homebrew', view.degradedManagerLabel('homebrew'))
+eq('unknown manager label', '未知生态', view.degradedManagerLabel('unknown'))
+eq('missing manager label', '未知生态', view.degradedManagerLabel(null))
+eq('degradedManagerMatches python_pip', true, view.degradedManagerMatches('Python/pip', 'python_pip'))
+eq('degradedManagerMatches npm', true, view.degradedManagerMatches('npm', 'npm_global'))
+eq('degradedManagerMatches rust', true, view.degradedManagerMatches('Rust', 'rust_bun_uv'))
+eq('degradedManagerMatches rejects foreign', false, view.degradedManagerMatches('python_pip', 'homebrew'))
+
+const normalizedDegraded = view.normalizeDegraded([
+  { manager: 'python_pip', reason: 'latest-unchecked', detail: '未核对最新版本（镜像：x）' },
+  { manager: 'python_pip', reason: 'latest-unchecked', detail: '未核对最新版本（镜像：x）' },
+  'brew services',
+  null,
+  42,
+  ['array'],
+  { manager: 7, reason: 8, detail: {} },
+])
+eq('normalizeDegraded drops junk but keeps a plain skipped string', 3, normalizedDegraded.length)
+eq('dedupe keeps one copy of the same entry', 1,
+  normalizedDegraded.filter((entry) => entry.reason === 'latest-unchecked').length)
+eq('plain string becomes an unknown skipped entry', 'unknown',
+  normalizedDegraded.find((entry) => entry.detail === 'brew services')?.manager)
+eq('known reason is localized', '未联网核对最新版本', normalizedDegraded[0].reasonLabel)
+eq('normalizeDegraded tolerates null', 0, view.normalizeDegraded(null).length)
+eq('normalizeDegraded tolerates an object', 0, view.normalizeDegraded({ manager: 'x' }).length)
+
+eq('normalizeDegradedRun tolerates junk', null, view.normalizeDegradedRun('broken'))
+const normalizedRun = view.normalizeDegradedRun({
+  checkedAt: '2026-12-06T00:00:00.000Z',
+  mode: 'full',
+  elapsedMs: 19000,
+  degraded: [{ manager: 'python_pip', reason: 'latest-unchecked', detail: 'x' }],
+})
+eq('normalizeDegradedRun keeps checkedAt', '2026-12-06T00:00:00.000Z', normalizedRun?.checkedAt)
+eq('normalizeDegradedRun keeps mode', 'full', normalizedRun?.mode)
+eq('normalizeDegradedRun keeps elapsedMs', 19000, normalizedRun?.elapsedMs)
+eq('normalizeDegradedRun normalizes the degraded list', 1, normalizedRun?.degraded.length)
+
+const { degraded: _legacyDegraded, ...EXPORT_REPORT_NO_DEGRADED } = EXPORT_REPORT
+const DEDUPE_SKIPPED = 'Homebrew: brew outdated 失败，未核对最新版本'
+const dedupeReport = { ...EXPORT_REPORT_NO_DEGRADED, skipped: ['brew services', DEDUPE_SKIPPED] }
+const bannerEntries = view.degradedBannerEntries(dedupeReport, [
+  { manager: 'homebrew', reason: 'skipped', detail: DEDUPE_SKIPPED },
+])
+eq('banner dedupes the host skipped entry against report.skipped', 1,
+  bannerEntries.filter((entry) => entry.detail === DEDUPE_SKIPPED).length)
+eq('banner still adds a skipped line the host did not repeat', true,
+  bannerEntries.some((entry) => entry.detail === 'brew services'))
+eq('banner merges host degraded entries and skipped lines', 2, bannerEntries.length)
+const pythonBlock = { key: 'python_pip', title: 'Python / pip' }
+const homebrewBlock = { key: 'homebrew', title: 'Homebrew' }
+const blockEntries = view.degradedEntriesForBlock([
+  { manager: 'Python/pip', reason: 'latest-unchecked', detail: 'a' },
+  { manager: 'python_pip', reason: 'dependency-unchecked', detail: 'b' },
+  { manager: 'homebrew', reason: 'skipped', detail: 'c' },
+], pythonBlock)
+eq('degradedEntriesForBlock matches both manager spellings', 2, blockEntries.length)
+eq('degradedEntriesForBlock matches the homebrew block', 1,
+  view.degradedEntriesForBlock([
+    { manager: 'Python/pip', reason: 'latest-unchecked', detail: 'a' },
+    { manager: 'homebrew', reason: 'skipped', detail: 'c' },
+  ], homebrewBlock).length)
+eq('degradedEntriesForBlock tolerates junk', 0, view.degradedEntriesForBlock(null, null).length)
+
+// Markdown export carries the degradation section (§v2.9 + §v2.8 export).
+const DEGRADED_LIST = [
+  { manager: 'python_pip', reason: 'latest-unchecked', detail: '未核对最新版本（主源或镜像不可达：https://pypi.tuna.tsinghua.edu.cn/simple）' },
+  { manager: 'homebrew', reason: 'dependency-unchecked', detail: '依赖影响检查未完成（dependency_checked=false）' },
+  { manager: 'unknown', reason: 'skipped', detail: 'brew services' },
+]
+const degradedMarkdown = buildMarkdownReport(EXPORT_REPORT_NO_DEGRADED, {
+  pluginVersion: '0.2.0',
+  checkedAt: '2026-12-06T00:01:00.000Z',
+  mode: 'fast',
+  elapsedMs: 19000,
+  stale: false,
+  now: Date.parse('2026-12-06T00:02:00.000Z'),
+  degraded: DEGRADED_LIST,
+})
+for (const [label, needle] of [
+  ['meta degraded summary', '- 降级项：3（Python / pip、Homebrew、未知生态）'],
+  ['degraded section', '### 降级项（3）'],
+  ['degraded python entry', '- Python / pip：未联网核对最新版本 — 未核对最新版本（主源或镜像不可达：https://pypi.tuna.tsinghua.edu.cn/simple）'],
+  ['degraded homebrew entry', '- Homebrew：依赖关系未检查 — 依赖影响检查未完成（dependency_checked=false）'],
+  ['degraded skipped entry', '- 未知生态：跳过检查 — brew services'],
+  ['degraded caveat', '> 该生态未联网核对，不计入依赖冲突/待核验结论。'],
+]) {
+  if (degradedMarkdown.includes(needle)) ok(`degraded markdown contains ${label}`)
+  else bad(`degraded markdown is missing ${label}`, `looked for ${JSON.stringify(needle)}`)
+}
+truthy('degraded markdown still contains the read-only policy',
+  degradedMarkdown.includes('## 只读说明') && degradedMarkdown.includes('不执行'), '')
+for (const forbidden of ['请运行', '请执行', '建议执行', '立即执行']) {
+  if (new RegExp(forbidden).test(degradedMarkdown)) bad('degraded markdown must not induce execution', `found ${forbidden}`)
+  else ok(`degraded markdown does not induce execution (${forbidden})`)
+}
+const nestedDegraded = buildMarkdownReport({ ...EXPORT_REPORT_NO_DEGRADED, degraded: [DEGRADED_LIST[0]] }, {})
+eq('markdown accepts report-level degraded too', true, nestedDegraded.includes('### 降级项（1）'))
 
 /* -------------------------------------------------------------- summary --- */
 

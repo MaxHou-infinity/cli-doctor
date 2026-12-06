@@ -1118,6 +1118,7 @@ test('snapshot answers 200 with snapshot:null and the cache envelope before any 
     snapshot: null,
     busy: false,
     cache: { ttlMs: 12 * 60 * 60 * 1000, autoCheck: true },
+    degradedRun: null,
   })
 
   const head = await request(harness.handler, makeReq({ method: 'HEAD', url: SNAPSHOT, headers: V2_HEADERS }))
@@ -1164,6 +1165,9 @@ test('snapshot/status/history reflect one completed run and hide the report by d
   assert.equal(summary.unknownCount, 1)
   assert.equal(summary.conflictCount, 1)
   assert.equal(summary.uncertainCount, 1)
+  assert.deepEqual(summary.degraded, [], 'a complete report has no degradation entries')
+  assert.equal(summary.degradedCount, 0)
+  assert.equal(snapshot.degradedRun, null)
   assert.equal(summary.generatedAt, RICH_REPORT.generated_at)
   assert.equal(summary.checkedAt, checkBody.checkedAt)
   assert.equal(summary.mode, 'full')
@@ -1179,6 +1183,8 @@ test('snapshot/status/history reflect one completed run and hide the report by d
   assert.equal(status.lastCheck.checkedAt, checkBody.checkedAt)
   assert.equal(status.lastCheck.mode, 'full')
   assert.ok(status.lastCheck.ageMs >= 0)
+  assert.deepEqual(status.lastCheck.degraded, [])
+  assert.equal(status.lastCheck.degradedCount, 0)
 
   const history = json(await request(harness.handler, makeReq({ url: HISTORY, headers: V2_HEADERS })))
   assert.equal(history.ok, true)
@@ -1187,6 +1193,7 @@ test('snapshot/status/history reflect one completed run and hide the report by d
   assert.equal(history.entries[0].mode, 'full')
   assert.equal(typeof history.entries[0].elapsedMs, 'number')
   assert.equal(history.entries[0].summary.toolCount, 2)
+  assert.equal(history.entries[0].summary.degradedCount, 0)
 })
 
 test('history is newest-first and respects keepHistory plus the limit parameter', async () => {
@@ -1223,6 +1230,8 @@ test('status exposes the in-flight run, its mode and waiter count', async () => 
   assert.equal(status.running.waiters, 2)
   assert.equal(typeof status.running.startedAt, 'string')
   assert.ok(status.running.elapsedMs >= 0)
+  assert.equal(status.running.phase, 'running', 'no stderr marker yet')
+  assert.equal(status.running.stage, null)
 
   succeedWith(spawnImpl.calls[0].child, SAMPLE_REPORT)
   await until(() => first.writableEnded, 2000, 'responses')
@@ -1526,4 +1535,288 @@ test('/history defaults to 20 entries and clamps the limit to 100', async (t) =>
   assert.equal(defaultPage.entries.length, 20, 'the /history default limit is 20')
   const capped = json(await request(harness.handler, makeReq({ url: `${HISTORY}?limit=500`, headers: V2_HEADERS })))
   assert.equal(capped.entries.length, 22, 'the clamp cannot exceed what is stored')
+})
+
+/* ------------------------------------- v2.9/v2.10: degradation, stages, config */
+
+/** A realistic degraded report: pip latest/dependency checks did not run. */
+const DEGRADED_REPORT = {
+  generated_at: '2026-12-05T00:00:00Z',
+  elapsed_ms: 626000,
+  skipped: ['Python/pip: 索引不可达（https://pypi.tuna.tsinghua.edu.cn/simple），未核对最新版本'],
+  managers: {
+    homebrew: {
+      tools: [{
+        name: 'git',
+        current: '2.50.0',
+        latest: '2.51.0',
+        outdated: true,
+        impact: { checked: true, scope: 'x', dependents: [], indirect: [], conflicts: [], uncertain: [] },
+      }],
+      deps: [],
+    },
+    python_pip: {
+      tools: [{ name: 'requests', current: '2.32.0', latest: null, outdated: null }],
+      deps: [],
+      latest_checked: false,
+      dependency_checked: false,
+      mirror_used: 'https://pypi.tuna.tsinghua.edu.cn/simple',
+    },
+  },
+}
+
+test('degradeReport classifies latest/dependency/empty/skipped reasons', () => {
+  const report = {
+    skipped: ['Homebrew: 未安装', 'no colon reason'],
+    managers: {
+      homebrew: { tools: [], deps: [] },
+      npm_global: { tools: [], deps: [] },
+      python_pip: {
+        tools: [{ name: 'a' }],
+        deps: [],
+        latest_checked: false,
+        dependency_checked: false,
+        mirror_used: 'https://pypi.tuna.tsinghua.edu.cn/simple',
+      },
+    },
+  }
+  const degraded = host.degradeReport(report)
+  const pythonLatest = degraded.find(entry => entry.manager === 'python_pip' && entry.reason === 'latest-unchecked')
+  assert.ok(pythonLatest, JSON.stringify(degraded))
+  assert.match(pythonLatest.detail, /pypi\.tuna\.tsinghua\.edu\.cn/, 'detail prefers mirror_used')
+  assert.ok(degraded.some(entry => entry.manager === 'python_pip' && entry.reason === 'dependency-unchecked'))
+  const empty = degraded.filter(entry => entry.reason === 'empty-coverage')
+  assert.deepEqual(empty.map(entry => entry.manager), ['npm_global'], 'a skipped-mentioned manager is not empty-coverage')
+  const skipped = degraded.filter(entry => entry.reason === 'skipped')
+  assert.deepEqual(skipped.map(entry => entry.manager), ['Homebrew', 'unknown'])
+  assert.equal(skipped[1].detail, 'no colon reason')
+})
+
+test('degradeReport is empty for complete reports and tolerant of junk', () => {
+  assert.deepEqual(host.degradeReport(RICH_REPORT), [])
+  assert.deepEqual(host.degradeReport(null), [])
+  assert.deepEqual(host.degradeReport({ managers: {}, skipped: [null, 1, ''] }), [])
+})
+
+test('a degraded diagnosis surfaces degraded on the response and in summaries', async () => {
+  const spawnImpl = makeSpawn(child => { succeedWith(child, DEGRADED_REPORT) })
+  const harness = boot({ spawn: spawnImpl })
+  const body = json(await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS })))
+  assert.deepEqual(body.report, DEGRADED_REPORT)
+  assert.ok(Number.isFinite(Date.parse(body.checkedAt)))
+  assert.equal(body.degraded.length, 3)
+  assert.equal(body.degradedCount, 3, 'the client reads a numeric degradedCount off the check response')
+  assert.ok(body.degraded.some(entry => entry.reason === 'latest-unchecked'))
+  assert.ok(body.degraded.some(entry => entry.reason === 'dependency-unchecked'))
+  assert.ok(body.degraded.some(entry => entry.reason === 'skipped'))
+
+  const snapshot = json(await request(harness.handler, makeReq({ url: SNAPSHOT, headers: V2_HEADERS })))
+  assert.equal(snapshot.snapshot.summary.degradedCount, 3)
+  assert.equal(snapshot.snapshot.summary.degraded.length, 3)
+  assert.equal(snapshot.degradedRun, null, 'no healthy snapshot existed, so this run became the snapshot')
+
+  const health = json(await request(harness.handler, makeReq({ url: HEALTH, headers: V2_HEADERS })))
+  assert.equal(health.lastCheck.degradedCount, 3)
+  assert.equal(health.lastCheck.degraded.length, 3)
+
+  const status = json(await request(harness.handler, makeReq({ url: STATUS, headers: V2_HEADERS })))
+  assert.equal(status.lastCheck.degradedCount, 3)
+
+  const history = json(await request(harness.handler, makeReq({ url: HISTORY, headers: V2_HEADERS })))
+  assert.equal(history.entries[0].summary.degradedCount, 3)
+})
+
+test('a degraded run never overwrites a healthy snapshot but is still recorded', async () => {
+  const reports = [RICH_REPORT, DEGRADED_REPORT, DEGRADED_REPORT, RICH_REPORT]
+  const spawnImpl = makeSpawn((child, index) => { succeedWith(child, reports[index - 1]) })
+  const harness = boot({ spawn: spawnImpl })
+
+  const healthy = json(await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS })))
+  // Keep the ISO timestamps distinct so the protection assertions are unambiguous.
+  await new Promise(resolve => setTimeout(resolve, 5))
+  const first = json(await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS })))
+  assert.equal(first.degraded.length, 3)
+  assert.notEqual(first.checkedAt, healthy.checkedAt)
+
+  let snapshot = json(await request(harness.handler, makeReq({ url: SNAPSHOT, headers: V2_HEADERS })))
+  assert.equal(snapshot.snapshot.checkedAt, healthy.checkedAt, 'the healthy snapshot is preserved')
+  assert.equal(snapshot.snapshot.summary.degradedCount, 0)
+  assert.equal(snapshot.degradedRun.checkedAt, first.checkedAt)
+  assert.equal(snapshot.degradedRun.degraded.length, 3)
+  const health = json(await request(harness.handler, makeReq({ url: HEALTH, headers: V2_HEADERS })))
+  assert.equal(health.lastCheck.checkedAt, healthy.checkedAt)
+  assert.equal(health.lastCheck.degradedCount, 0)
+
+  let history = json(await request(harness.handler, makeReq({ url: HISTORY, headers: V2_HEADERS })))
+  assert.equal(history.entries[0].checkedAt, first.checkedAt, 'the degraded run is still the newest history entry')
+  assert.equal(history.entries[0].summary.degradedCount, 3)
+  assert.equal(history.entries[1].checkedAt, healthy.checkedAt)
+
+  // A second degraded run keeps the healthy snapshot and refreshes degradedRun.
+  await new Promise(resolve => setTimeout(resolve, 5))
+  const second = json(await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS })))
+  snapshot = json(await request(harness.handler, makeReq({ url: SNAPSHOT, headers: V2_HEADERS })))
+  assert.equal(snapshot.snapshot.checkedAt, healthy.checkedAt)
+  assert.equal(snapshot.degradedRun.checkedAt, second.checkedAt)
+
+  // A later healthy run replaces the snapshot and clears degradedRun.
+  await new Promise(resolve => setTimeout(resolve, 5))
+  const healthyAgain = json(await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS })))
+  snapshot = json(await request(harness.handler, makeReq({ url: SNAPSHOT, headers: V2_HEADERS })))
+  assert.equal(snapshot.snapshot.checkedAt, healthyAgain.checkedAt)
+  assert.equal(snapshot.degradedRun, null)
+  history = json(await request(harness.handler, makeReq({ url: HISTORY, headers: V2_HEADERS })))
+  assert.equal(history.entries[0].summary.degradedCount, 0)
+})
+
+test('the protected healthy snapshot and lastDegraded survive a restart', async (t) => {
+  const dataDir = makeTempDataDir(t)
+  const reports = [RICH_REPORT, DEGRADED_REPORT]
+  const spawnImpl = makeSpawn((child, index) => { succeedWith(child, reports[index - 1]) })
+  const harness = boot({ spawn: spawnImpl, persist: true, dataDir })
+  const healthy = json(await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS })))
+  const degraded = json(await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS })))
+
+  const raw = JSON.parse(readFileSync(path.join(dataDir, 'state.json'), 'utf8'))
+  assert.equal(raw.schemaVersion, 1)
+  assert.equal(raw.snapshot.checkedAt, healthy.checkedAt, 'the persisted snapshot stays healthy')
+  assert.deepEqual(raw.lastDegraded.report, DEGRADED_REPORT)
+  assert.equal(raw.lastDegraded.checkedAt, degraded.checkedAt)
+
+  const reloaded = boot({ dataDir, persist: true })
+  const snapshot = json(await request(reloaded.handler, makeReq({ url: `${SNAPSHOT}?full=1`, headers: V2_HEADERS })))
+  assert.equal(snapshot.snapshot.checkedAt, healthy.checkedAt)
+  assert.deepEqual(snapshot.snapshot.report, RICH_REPORT)
+  assert.equal(snapshot.degradedRun.checkedAt, degraded.checkedAt)
+  assert.equal(snapshot.degradedRun.degraded.length, 3)
+})
+
+test('status derives phase and stage from stderr markers, never a percentage', async () => {
+  const spawnImpl = makeSpawn()
+  const harness = boot({ spawn: spawnImpl })
+  const pending = startCheck(harness)
+  await until(() => spawnImpl.calls.length === 1, 1000, 'spawn')
+  const child = spawnImpl.calls[0].child
+  const running = async () => json(await request(harness.handler, makeReq({ url: STATUS, headers: V2_HEADERS }))).running
+
+  let view = await running()
+  assert.equal(view.phase, 'running')
+  assert.equal(view.stage, null)
+  assert.equal('percent' in view, false)
+
+  child.stderr.emit('data', Buffer.from('[brew] 刷新 formula 索引（可能 30~90s）...\n'))
+  view = await running()
+  assert.equal(view.phase, 'brew-update')
+  assert.match(view.stage, /刷新 formula 索引/)
+
+  child.stderr.emit('data', Buffer.from('[pip] 正在比对已装包与镜像上的最新版本（241+ 包，需 1~3 分钟）...\n'))
+  view = await running()
+  assert.equal(view.phase, 'pip-outdated')
+
+  child.stderr.emit('data', Buffer.from('[pip] 主源失败，切换清华镜像 https://pypi.tuna.tsinghua.edu.cn/simple\n'))
+  view = await running()
+  assert.equal(view.phase, 'pip-mirror-fallback')
+  assert.ok(view.stage.length <= 120, `stage must be bounded, got ${view.stage.length}`)
+
+  // A marker split across two stderr chunks is still recognised.
+  const freshSpawn = makeSpawn()
+  const freshHarness = boot({ spawn: freshSpawn })
+  startCheck(freshHarness)
+  await until(() => freshSpawn.calls.length === 1, 1000, 'fresh spawn')
+  freshSpawn.calls[0].child.stderr.emit('data', Buffer.from('[pip] 主源失'))
+  freshSpawn.calls[0].child.stderr.emit('data', Buffer.from('败，切换清华镜像 https://mirror\n'))
+  const freshView = json(await request(freshHarness.handler, makeReq({ url: STATUS, headers: V2_HEADERS }))).running
+  assert.equal(freshView.phase, 'pip-mirror-fallback')
+
+  succeedWith(child, RICH_REPORT)
+  await until(() => pending.writableEnded, 2000, 'status run')
+})
+
+test('pypiIndex and pipTimeoutMs reach the diagnosis subprocess', async () => {
+  const spawnImpl = makeSpawn(child => { succeedWith(child, RICH_REPORT) })
+  const harness = boot({
+    spawn: spawnImpl,
+    pypiIndex: 'https://mirror.example/simple',
+    pipTimeoutMs: 12345,
+  })
+  await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS }))
+  const call = spawnImpl.calls[0]
+  assert.deepEqual(call.args, [
+    CHECK_PATH,
+    '--json',
+    '--no-update',
+    '--pypi-index',
+    'https://mirror.example/simple',
+  ])
+  assert.equal(call.opts.env.CLICHR_PIP_TIMEOUT_MS, '12345')
+
+  // Defaults: no flag, documented pip timeout.
+  const defaultSpawn = makeSpawn(child => { succeedWith(child, RICH_REPORT) })
+  const defaultHarness = boot({ spawn: defaultSpawn })
+  await request(defaultHarness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS }))
+  assert.deepEqual(defaultSpawn.calls[0].args, [CHECK_PATH, '--json', '--no-update'])
+  assert.equal(defaultSpawn.calls[0].opts.env.CLICHR_PIP_TIMEOUT_MS, '90000')
+
+  // Blank/invalid values fall back to production defaults.
+  const junkSpawn = makeSpawn(child => { succeedWith(child, RICH_REPORT) })
+  const junkHarness = boot({ spawn: junkSpawn, pypiIndex: '  ', pipTimeoutMs: -1 })
+  await request(junkHarness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS }))
+  assert.deepEqual(junkSpawn.calls[0].args, [CHECK_PATH, '--json', '--no-update'])
+  assert.equal(junkSpawn.calls[0].opts.env.CLICHR_PIP_TIMEOUT_MS, '90000')
+})
+
+test('an older state.json without degradation fields still loads', async (t) => {
+  const dataDir = makeTempDataDir(t)
+  const report = {
+    generated_at: '2026-11-01T00:00:00Z',
+    managers: {
+      homebrew: {
+        tools: [{
+          name: 'git',
+          current: '2.50.0',
+          latest: '2.51.0',
+          outdated: true,
+          impact: { checked: true, dependents: [], indirect: [], conflicts: [], uncertain: [] },
+        }],
+        deps: [],
+      },
+    },
+  }
+  const legacySummary = {
+    toolCount: 1,
+    depCount: 0,
+    updateCount: 1,
+    recommendedCount: 1,
+    reviewCount: 0,
+    unknownCount: 0,
+    conflictCount: 0,
+    uncertainCount: 0,
+    generatedAt: '2026-11-01T00:00:00Z',
+    checkedAt: '2026-11-01T00:00:00Z',
+    mode: 'full',
+    stale: false,
+  }
+  writeFileSync(path.join(dataDir, 'state.json'), JSON.stringify({
+    schemaVersion: 1,
+    snapshot: { report, checkedAt: '2026-11-01T00:00:00Z', mode: 'full', elapsedMs: 5 },
+    history: [{
+      checkedAt: '2026-11-01T00:00:00Z',
+      mode: 'full',
+      elapsedMs: 5,
+      summary: legacySummary,
+    }],
+  }))
+
+  const harness = boot({ dataDir, persist: true })
+  const snapshot = json(await request(harness.handler, makeReq({ url: SNAPSHOT, headers: V2_HEADERS })))
+  assert.equal(snapshot.snapshot.checkedAt, '2026-11-01T00:00:00Z')
+  assert.deepEqual(snapshot.snapshot.summary.degraded, [])
+  assert.equal(snapshot.snapshot.summary.degradedCount, 0)
+  assert.equal(snapshot.degradedRun, null)
+  const health = json(await request(harness.handler, makeReq({ url: HEALTH, headers: V2_HEADERS })))
+  assert.deepEqual(health.lastCheck.degraded, [])
+  assert.equal(health.lastCheck.degradedCount, 0)
+  const history = json(await request(harness.handler, makeReq({ url: HISTORY, headers: V2_HEADERS })))
+  assert.deepEqual(history.entries[0].summary.degraded, [])
+  assert.equal(history.entries[0].summary.degradedCount, 0)
 })

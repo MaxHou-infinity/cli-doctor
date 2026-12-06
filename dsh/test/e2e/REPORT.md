@@ -2,11 +2,14 @@
 
 - 验证对象：`dsh/`（Host 半体、Client 半体、构建脚本、vendored `bin/**`）
 - 运行环境（v1 历史轮次）：macOS，Node v26.8.1，真实 CLI `dsh 0.2.0-rc.2`（`/opt/homebrew/bin/dsh`）
-- 运行环境（v2 当前）：PATH `dsh 0.2.1-rc.5`；Desktop 运行时 `0.2.2-rc.1`（在 `app.asar` 内）
+- 运行环境（v2 第一批/第二批-1）：PATH `dsh 0.2.1-rc.5`；Desktop 运行时 `0.2.2-rc.1`（在 `app.asar` 内）
+- 运行环境（M1–M4，2026-12-06 起）：PATH `dsh 0.2.2-rc.5`；Desktop 运行时 `0.2.2-rc.5`
 - **v1/v2 分界**：§0–§6 的 ✅ 是 CONTRACT **v1** 的历史结果；CONTRACT v2 的 harness 变更记录在 §0.3。
   **v2 第一批集成验证见 §7（task-7，9/9 阶段 ALL STAGES PASSED）**，
   **v2 第二批-1（复制报告 + 汇总卡片筛选）集成验证见 §8（task-9，9/9 阶段 ALL STAGES PASSED）**。
-  原始证据另见 `.review/v0.3.0-verification.md` 与 `.review/v0.3.0-batch2-verification.md`。
+  **M1–M4（降级可见性 / 快速失败 / 展示元数据）集成验证见 §9（task-13，rc.5，9/9 阶段 ALL STAGES PASSED）**。
+  原始证据另见 `.review/v0.3.0-verification.md`、`.review/v0.3.0-batch2-verification.md`
+  与 `.review/m1-m4-verification.md`。
 - 记录中的本机仓库路径已脱敏为 `<repo>`，其余输出与命令保持原样
 - 隔离环境：`DSH_HOME=<repo>/.dsh-test`（工作区内，gitignore）
   - **全程未写 `~/.dsh`**：脚本会忽略从 shell 继承的 `DSH_HOME`，并对 `E2E_DSH_HOME` 做「必须在仓库内」的硬围栏
@@ -577,3 +580,82 @@ browser `.dsh-test/e2e-20261106-161434/`。
   ② 「已复制」2 s 消失只在 jsdom 计时；③ `checkTimeoutMs` 超时分支未端到端复现（单测覆盖）；
   ④ SIGKILL 升级未单独观测；⑤ `EXPECTED_CLIENT_SHA256` 未钉住（build-repro 唯一 unverified）；
   ⑥ desktop GUI 最终视觉验收不在本任务内。均不阻塞交付。
+
+---
+
+## 9. M1–M4 集成验证结果（task-13，2026-12-06 20:18–20:26，DSH 0.2.2-rc.5）
+
+验证对象：M1 降级可见性（CONTRACT §v2.9）、M2 快速失败与配置（§v2.10）、M4 展示元数据（§v2.11），
+以及 §v2.12 的 rc.5 全量复跑与目录只读核对。环境：macOS 27.2 / Node v26.8.1 /
+**PATH `dsh 0.2.2-rc.5` + Desktop 运行时 `0.2.2-rc.5`**；`DSH_HOME=<repo>/.dsh-test`，未写 `~/.dsh`。
+
+### 9.1 结论
+
+**9/9 阶段 `ALL STAGES PASSED`，`RUN_ALL_EXIT=0`；1010 条阶段级断言全通过**（+1 显式 unverified：
+超时分支）；`npm test` **170/170**；`lib/client.js` sha256 已钉住为 build-repro 默认值
+（`32baee68c8be9ac5…`，unverified 清零）。M1–M4 **可交付**；目录收录为缺失，PR 草稿已备（未提交）。
+
+### 9.2 阶段结果
+
+命令：`cd dsh && bash test/e2e/run-all.sh --port 19390`
+主日志：`.dsh-test/e2e-20261206-202353/`（含 `run-all.console.log`）；
+子日志：e2e-api `.dsh-test/e2e-20261206-202414/`、failure-paths `.dsh-test/e2e-20261206-202540/`、
+browser `.dsh-test/e2e-20261206-202549/`。
+
+| # | 阶段 | 结果 | 断言（较 §8 增量） |
+|---|---|---|---|
+| 1 | build reproducibility | PASS | **26/26**（+17：sha256 钉住 + npm pack 清单；unverified 0） |
+| 2 | client bundle loader | PASS | **82/82**（+36：M1 降级面 + v2.11 元数据） |
+| 3 | view contract | PASS | **334/334**（+46：降级 helper / Markdown / 去重） |
+| 4 | panel behavior（jsdom） | PASS | **200/200**（+25：降级条/分块标记/风险标注/degradedRun/容错） |
+| 5 | purity gate negative | PASS | 14/14 |
+| 6 | codex decoupling | PASS | **15/15**（+5：`bin/` 共享评审护栏） |
+| 7 | real DSH end-to-end | PASS | **317/317**（+93：降级矩阵 + 阶段/透传 + 上游快速失败） |
+| 8 | host failure paths | PASS | 20/20（+1 unverified：超时分支） |
+| 9 | real browser layout | PASS | 2/2（probe 25/25） |
+
+合计阶段级 **1010 条断言通过**；browser probe 内部 25 条断言也全通过。
+
+### 9.3 关键证据
+
+- **M1 降级可见性**：stub 健康报告 `degradedCount:0`；降级报告（`latest_checked=false` +
+  `dependency_checked=false` + skipped「索引不可达」）→ `POST /check.degraded` 三条 reason
+  `latest-unchecked/dependency-unchecked/skipped`，detail 带实际镜像；健康快照**不被覆盖**
+  （`/snapshot` checkedAt 不变、`degradedRun` 记录降级 run、history 仍记降级条目）；
+  无健康快照时降级结果照常成为快照、健康 run 可覆盖；重启后健康快照与 `lastDegraded` 均恢复
+  （`state.json` 仍 `schemaVersion:1`）。面板：降级条/分块「降级 · N 项未核对」/
+  「不含未核对生态」/`degradedRun` 顶部提示，`skipped` 与降级条去重；Markdown 导出
+  `### 降级项（N）` + caveat。
+- **M2 快速失败**：直接跑 vendored 检查器（不可达 pip 索引）**17 s** 结束（验收 ≤90 s），
+  `latest_checked=false`、`skipped` 含生态/索引/「未核对最新版本」；`/status.running.phase/stage`
+  实测 `running→brew-update→pip-outdated→pip-mirror-fallback`，`stage` 为最新标记且 ≤120 字符、
+  无伪造百分比；默认 argv 无 `--pypi-index`、env `CLICHR_PIP_TIMEOUT_MS=90000`；
+  测试 profile 注入配置后 argv 追加 `--pypi-index …`、env 变 `23456`（未改 `cordis.patch.yml`）。
+  真实 full 诊断 20.1 s / 197,709 B（另一次 75.7 s，网络波动），`degradedCount:0`。
+- **M4 展示元数据**：`exports["./locale/*.json"]` / `exports["./icon"]` 与 `files: locale` 存在；
+  zh/en locale 可解析、`meta.title=CLI Doctor`、`meta.description` 非空且声明只读边界；
+  `icon.svg` 417 B、XML 可解析、≤256 KiB；`npm pack --dry-run` 12 个文件含 locale/icon、
+  不含 test/scripts；真实 combo bundle 2,142,472 B 含全部降级面字符串。
+- **目录核对**：`dsh-plugin-catalog`（7,739 条目）**无 cli-doctor**；PR 草稿见
+  `.review/catalog-pr-draft.md`（目标 `data/plugins/MaxHou-infinity__cli-doctor.yml`，未提交）。
+
+### 9.4 首轮失败与修复（harness/断言问题，未改实现）
+
+第一轮全量（`.dsh-test/e2e-20261206-201846/`）2 个阶段失败：
+
+1. `npm pack --dry-run --json` 在 npm 11 输出**以包名为 key 的对象**（非数组），原解析取第一个 `[`
+   失败 → 改为兼容对象/数组两种形状。
+2. 旧 stub「健康报告」实际触发 `empty-coverage`/`skipped`（degradedCount=5），导致健康/保护断言
+   连锁失败（保护逻辑正确：无健康快照时照常覆盖）→ 让五个生态各带 1 个工具、`skipped:[]`
+   （toolCount 预期 2→6），并修 `"schemaVersion":1` 的空格断言。
+
+修复后单跑 build-repro 26/26、e2e-api 317/317，全量复跑 9/9 全绿。未修改 `src/**`、`lib/**`、
+`bin/**`、`CONTRACT.md`、`cordis.patch.yml`、`package.json`。
+
+### 9.5 护栏与未验证项
+
+- `git status --short` 仅预期改动；Codex 保护路径出现 0；`git diff --check` rc=0；
+  `~/.dsh` 自 marker 后 e2e 产物 0（3 个新文件均为本 GUI 会话自身运行数据）；无残留进程/端口。
+- 未验证：① `checkTimeoutMs` 超时分支未端到端复现（单测覆盖）；② SIGKILL 升级未单独观测；
+  ③ desktop GUI 视觉/剪贴板人工验收不在本任务内；④ 目录 PR 提交前需复核 npm registry 版本映射并获得
+  用户批准；⑤ rc.1→rc.5 升级指南未独立复核，结论仅基于「在 rc.5 上端到端跑通」。

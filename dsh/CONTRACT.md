@@ -304,3 +304,41 @@ operational_review }`。**渲染必须对未知字段/null 宽容**：任何字�
 - 筛选生效时：只渲染匹配的工具卡；无匹配的生态分块隐藏；依赖层隐藏并显示一行说明（依赖计数仍在汇总/分块头）；分块头显示「匹配 N / 共 M」；空结果提供清除入口。
 - 卡片计数保持全局口径（不随筛选变化）；活动卡 `aria-pressed="true"` 且有可见选中样式（使用主题 token，不新增硬编码色）。
 - 纯函数（判定 + Markdown 生成）放在 client 模块内，必须由 `node --test test/client.test.mjs` 覆盖；JSX 与 DOM 只做接线。
+
+### v2.9 降级可见性（2026-12-06，M1）
+
+**背景（实测）**：2026-12-05 的真实检查耗时 626 s，`python_pip.latest_checked=false`、`deps=0`，但 `skipped` 为空且无人生产 `degraded`；面板因此显示「依赖冲突 0 / 待核验 0 / 目标待核验 66」，比实际更"干净"。
+
+- Host 新增纯函数 `degradeReport(report)`（必须可单测），产出 `degraded: [{manager, reason, detail}]`：
+  - `manager.latest_checked === false` → `reason:'latest-unchecked'`；`detail` 优先带 `mirror_used`（例：`主源与镜像均超时：https://pypi.tuna.tsinghua.edu.cn/simple`）。
+  - `manager.dependency_checked === false`（当前仅 `python_pip` 有该字段）→ `reason:'dependency-unchecked'`。
+  - manager 存在但 `tools` 与 `deps` 皆空、且 `skipped` 未提及该 manager → `reason:'empty-coverage'`。
+  - `report.skipped` 非空 → 每个条目一条 `reason:'skipped'`（`manager` 取条目冒号前的生态名，缺失时为 `unknown`）。
+- `summary` 增加 `degraded`（数组）与 `degradedCount`；`/snapshot`、`/health.lastCheck`、`/status.lastCheck`、`/history[].summary` 一律带上。
+- **快照保护**：一次 run 若 `degradedCount > 0` 而当前 `state.snapshot` 的 `degradedCount === 0`，则**不覆盖** `state.snapshot`（保留上一份完整结果），仍写入 history，并记录 `state.lastDegraded = {checkedAt, mode, elapsedMs, degraded, report}`；`/snapshot` 增加 `degradedRun: {checkedAt, degraded} | null`。若没有健康快照或上一份同样降级，则照常覆盖。`POST /check` 始终返回**本次**真实 report 与 `degraded`。
+- `/status.running` 增加 `phase` 与 `stage`：由子进程 stderr 的阶段标记推导（`[brew] 刷新 formula 索引` → `brew-update`；`[pip] 正在比对` → `pip-outdated`；`[pip] 主源失败，切换清华镜像` → `pip-mirror-fallback`；无标记 → `running`），`stage` 为最近一条标记文本（≤120 字符）。不得伪造百分比。
+- Client：`degradedCount > 0` 时汇总区渲染降级条（列出受影响生态 + 原因 + 「该生态未联网核对，不计入冲突/待核验结论」）；受影响生态分块头显示降级标记；依赖风险格标注「不含未核对生态」；`degradedRun` 存在时顶部提示「最近一次检查已降级，当前显示的是上一次完整结果」。Markdown 导出必须包含 `degraded` 段落（已有骨架，补齐 Host 字段）。
+
+### v2.10 快速失败与配置（2026-12-06，M2）
+
+- 上游共享检查器 `bin/check.js`（跨 Skill / CLI / Codex / DSH 四端，**由独立任务修改**）：
+  - pip outdated 前做**索引可达性预检**（≤8 s）；不可达则跳过两次长超时尝试，直接 `latest_checked=false` 并 `skipped.push('Python/pip: 索引不可达（<url>），未核对最新版本')`。
+  - 两次尝试的超时改为可配置：env `CLICHR_PIP_TIMEOUT_MS`（默认 90000，替代硬编码 300000）。
+  - 任何"未联网/未核对"失败都必须写 `skipped` 原因（现状只在"未安装"时写）。
+  - 不改变报告字段形状（仅新增 `skipped` 条目）；`--fast` 行为不变。
+- 插件侧新增配置键（`cordis.patch.yml` + `resolveConfig`）：`pypiIndex`（string，非空时为 check.js 追加 `--pypi-index <url>`）、`pipTimeoutMs`（默认 90000，透传 env `CLICHR_PIP_TIMEOUT_MS`）。
+- 验收：索引不可达时 **≤90 s** 返回带 `skipped`/`degraded` 的结果，而不是 ~10 分钟；阶段在 `/status` 可见；取消仍可用。
+
+### v2.11 展示元数据（2026-12-06，M4）
+
+- `dsh/package.json`：`exports` 增加 `"./locale/*.json": "./locale/*.json"` 与 `"./icon": "./icon.svg"`；`files` 增加 `locale`（`icon.svg` 已在）。**Lead 已完成**（含 `dsh/locale/{zh,en}.json`）。
+- `dsh/locale/zh.json`、`dsh/locale/en.json`：`meta.title`、`meta.description`，描述必须与 v0.3 实际能力一致（只读、缓存、过期自动检查、可取消、复制报告、汇总卡筛选）；英文用 sentence case。
+- 不设置 `meta.detail`（沿用包 README 作为 detail 文档）。
+- e2e：断言 exports/files 完整、两个 locale JSON 可解析且含非空 `meta.title`/`meta.description`、`icon.svg` 为可解析 SVG 且 ≤256 KiB；发布前用 `npm pack --dry-run` 核对实际打包清单。
+- 目录收录（awesome-dsh-plugin.com 索引）只做**只读核对**并产出 PR 草稿；向第三方仓库提交需用户单独批准。
+
+### v2.12 本批次范围与不做（2026-12-06 定稿）
+
+- **本批次（M1–M4）**：v2.9 降级可见性 + 快照保护 + 阶段；v2.10 快速失败（上游 `bin/check.js` + 插件配置）；在 DSH **0.2.2-rc.5** 上重跑全量 e2e 并钉住 `EXPECTED_CLIENT_SHA256`；v2.11 展示元数据。
+- **明确不做**：后台定时检查（用户决定保持手动检查）；向第三方目录仓库提交 PR（需单独批准）。
+- **e2e 护栏调整**：`bin/` 从"严格保护"移到"共享评审"类别——允许改动，但必须同时满足：根 `npm test`（`node bin/check.js --no-update --fast`）exit 0、Codex smoke exit 0、`dsh/bin/**` 与 `bin/**` 字节一致，并打印 `git diff --stat -- bin` 供评审。

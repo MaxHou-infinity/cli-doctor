@@ -143,8 +143,9 @@ function finiteNumber(value) {
  * @param options - `signal` (AbortSignal), `fetch` (test/override seam), `mode`
  *   (`full`|`fast`, CONTRACT.md §v2.1; omitted = Host default) and `force`
  *   (`0` reuses a fresh Host snapshot, `1` always runs; omitted = Host default).
- * @returns `{report, checkedAt, mode, elapsedMs, cache, shared}` with the Host's
- *   check.js JSON.
+ * @returns `{report, checkedAt, mode, elapsedMs, cache, shared, degraded,
+ *   degradedCount}` with the Host's check.js JSON plus its degraded metadata
+ *   (CONTRACT.md §v2.9).
  * @throws {CliDoctorRequestError} normalized failure; `AbortError` is rethrown
  *   untouched.
  */
@@ -181,6 +182,8 @@ export async function checkStatus(options = {}) {
     elapsedMs: payload ? finiteNumber(payload.elapsedMs) : null,
     cache: payload && typeof payload.cache === 'string' && payload.cache ? payload.cache : null,
     shared: Boolean(payload && payload.shared === true),
+    degraded: payload && Array.isArray(payload.degraded) ? payload.degraded : [],
+    degradedCount: payload ? finiteNumber(payload.degradedCount) : null,
   };
 }
 
@@ -189,8 +192,9 @@ export async function checkStatus(options = {}) {
  * must render even when the Host half is missing.
  *
  * @param options - `signal` and `fetch` seams.
- * @returns `{snapshot, busy, cache}` or null when unavailable. `snapshot` is null
- *   when the Host has no cached run yet (CONTRACT.md §v2.1).
+ * @returns `{snapshot, busy, cache, degradedRun}` or null when unavailable. The
+ *   snapshot body (including `summary.degraded`/`summary.degradedCount`) is
+ *   returned untouched, and `degradedRun` mirrors CONTRACT.md §v2.9.
  */
 export async function fetchSnapshot(options = {}) {
   let send;
@@ -212,6 +216,9 @@ export async function fetchSnapshot(options = {}) {
       ? payload.snapshot
       : null;
     const cache = payload.cache && typeof payload.cache === 'object' ? payload.cache : null;
+    const degradedRun = payload.degradedRun && typeof payload.degradedRun === 'object' && !Array.isArray(payload.degradedRun)
+      ? payload.degradedRun
+      : null;
     return {
       snapshot,
       busy: payload.busy === true,
@@ -221,6 +228,7 @@ export async function fetchSnapshot(options = {}) {
           autoCheck: cache.autoCheck !== false,
         }
         : null,
+      degradedRun,
     };
   } catch {
     return null;
