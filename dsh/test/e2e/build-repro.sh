@@ -12,7 +12,8 @@
 #   5. `node scripts/sync-shared.mjs --check` passes;
 #   6. with --with-tests, `npm test` (the package's own suite) passes;
 #   7. `npm pack --dry-run` ships the committed client, vendored checks, locale
-#      metadata and the icon (CONTRACT §v2.11), and nothing from test/scripts.
+#      metadata and the icon (CONTRACT §v2.11), and nothing from test/scripts;
+#   8. the pinned artifact is the v0.4.0 second-batch client (N1-N7).
 
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
@@ -44,10 +45,10 @@ for f in lib/client.js bin/check.js bin/python_dependency_audit.py bin/package.j
   fi
 done
 
-# Pin the reviewed client artifact. The default below is the shipped v0.3.0
+# Pin the reviewed client artifact. The default below is the shipped v0.4.0
 # client; update it after a reviewed build:
 #   cd dsh && npm run build && shasum -a 256 lib/client.js
-EXPECTED_CLIENT_SHA256="${EXPECTED_CLIENT_SHA256:-32baee68c8be9ac55891131b9bf25ee2d3e4f3aa743b38e529c6aae956a5cc46}"
+EXPECTED_CLIENT_SHA256="${EXPECTED_CLIENT_SHA256:-5889d9dfe9bb3de5f2f927fde32983dc0433270c69532f07addd70633dbcf624}"
 CLIENT_SHA="$(shasum -a 256 "$PKG_DIR/lib/client.js" | cut -d' ' -f1)"
 assert_eq "lib/client.js sha256 matches the reviewed artifact" "$EXPECTED_CLIENT_SHA256" "$CLIENT_SHA"
 

@@ -22,7 +22,7 @@ import http from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import * as host from '../src/host/index.js'
 
@@ -51,10 +51,56 @@ function makeTempDataDir(t, prefix = 'cli-doctor-host-') {
 
 /* ------------------------------------------------------------------ harness */
 
-function makeCtx() {
+/** Recording fake of the host `tools` service (`register` → disposer). */
+function makeToolsService({ throwOnRegister = false } = {}) {
+  const registrations = []
+  return {
+    registrations,
+    register(definition) {
+      if (throwOnRegister) throw new Error('tools service refused registration')
+      const entry = { definition }
+      registrations.push(entry)
+      return () => {
+        const index = registrations.indexOf(entry)
+        if (index >= 0) registrations.splice(index, 1)
+      }
+    },
+  }
+}
+
+/** Recording fake of the host `systemPrompt` service (`section` → disposer). */
+function makeSystemPromptService({ throwOnSection = false } = {}) {
+  const sections = []
+  return {
+    sections,
+    section(section) {
+      if (throwOnSection) throw new Error('systemPrompt service refused the section')
+      const entry = { section }
+      sections.push(entry)
+      return () => {
+        const index = sections.indexOf(entry)
+        if (index >= 0) sections.splice(index, 1)
+      }
+    },
+  }
+}
+
+function makeCtx(options = {}) {
   const routes = []
   const routeDisposers = []
-  const harness = { routes, effects: [], fiberDisposer: null }
+  const injected = []
+  const childDisposers = []
+  const harness = { routes, effects: [], injected, childDisposers, fiberDisposer: null }
+  const services = {
+    tools: options.tools === false
+      ? null
+      : makeToolsService({ throwOnRegister: options.tools === 'throw' }),
+    systemPrompt: options.systemPrompt === false
+      ? null
+      : makeSystemPromptService({ throwOnSection: options.systemPrompt === 'throw' }),
+  }
+  harness.tools = services.tools
+  harness.systemPrompt = services.systemPrompt
   harness.ctx = {
     webServer: {
       register(route) {
@@ -69,13 +115,32 @@ function makeCtx() {
       harness.fiberDisposer = callback()
       return () => { if (typeof harness.fiberDisposer === 'function') harness.fiberDisposer() }
     },
+    /**
+     * Minimal `ctx.inject`: runs the callback synchronously when every requested
+     * service exists, mirrors Cordis by exposing only the injected services on
+     * the child context, and records the child effect disposers for teardown.
+     */
+    inject(names, callback) {
+      injected.push([...names])
+      const available = names.every(name => services[name] !== null && services[name] !== undefined)
+      if (!available) return
+      const child = {
+        effect(callback, label) {
+          const disposer = callback()
+          childDisposers.push(disposer)
+          return () => { if (typeof disposer === 'function') disposer() }
+        },
+      }
+      for (const name of names) child[name] = services[name]
+      callback(child)
+    },
   }
   return harness
 }
 
 /** Apply the plugin and return the registered route plus lifecycle handles. */
-function boot(config = {}) {
-  const harness = makeCtx()
+function boot(config = {}, ctxOptions = {}) {
+  const harness = makeCtx(ctxOptions)
   // Tests must never write the user's real ~/.dsh: persistence defaults off and
   // every persistence test injects its own temporary dataDir.
   host.apply(harness.ctx, { persist: false, ...config })
@@ -85,7 +150,12 @@ function boot(config = {}) {
     ...harness,
     route,
     handler: route.handler,
-    disposeFiber: () => harness.fiberDisposer?.(),
+    disposeFiber: () => {
+      harness.fiberDisposer?.()
+      for (const disposer of harness.childDisposers.splice(0)) {
+        if (typeof disposer === 'function') disposer()
+      }
+    },
   }
 }
 
@@ -317,17 +387,22 @@ test('module exports the Cordis function-plugin surface', () => {
   assert.equal(typeof host.apply, 'function')
 })
 
-test('host half has zero third-party imports', () => {
+test('host half statically imports only node: builtins (optional schema probe is dynamic)', () => {
   const source = readFileSync(SOURCE_PATH, 'utf8')
   const specifiers = [...source.matchAll(/^\s*import\s+[^'"]*from\s+['"]([^'"]+)['"]/gm)].map(match => match[1])
   assert.ok(specifiers.length > 0, 'expected the host half to import node: builtins')
   for (const specifier of specifiers) {
-    assert.ok(specifier.startsWith('node:'), `non-builtin import found: ${specifier}`)
+    assert.ok(specifier.startsWith('node:'), `non-builtin static import found: ${specifier}`)
   }
   assert.ok(!/\brequire\s*\(/.test(source), 'the host half must not use require()')
   for (const forbidden of ['@deepseek-ai/', 'cordis']) {
     assert.ok(!source.includes(`from '${forbidden}`), `must not import ${forbidden}`)
   }
+  // CONTRACT.md §v2.18: the only third-party import is the optional, dynamic
+  // schemastery probe used for the Config schema (it must stay non-fatal).
+  const dynamicImports = [...source.matchAll(/import\(\s*['"]([^'"]+)['"]\s*\)/g)].map(match => match[1])
+  assert.deepEqual(dynamicImports, ['@deepseek-ai/schemastery'])
+  assert.match(source, /try \{\s*\n\s*const z = \(await import\('@deepseek-ai\/schemastery'\)\)\.default/)
 })
 
 /* ------------------------------------------------------------- registration */
@@ -374,7 +449,7 @@ test('GET health returns ok/version/busy with the contract headers', async () =>
     ok: true,
     version: PKG_VERSION,
     busy: false,
-    capabilities: { snapshot: true, history: true, cancel: true },
+    capabilities: { snapshot: true, history: true, cancel: true, tool: true, prompt: true },
     lastCheck: null,
   })
   assert.equal(spawnImpl.calls.length, 0)
@@ -616,7 +691,7 @@ test('health reports busy while a diagnosis is running', async () => {
   assert.equal(busyBody.ok, true)
   assert.equal(busyBody.version, PKG_VERSION)
   assert.equal(busyBody.busy, true)
-  assert.deepEqual(busyBody.capabilities, { snapshot: true, history: true, cancel: true })
+  assert.deepEqual(busyBody.capabilities, { snapshot: true, history: true, cancel: true, tool: true, prompt: true })
   assert.equal(busyBody.lastCheck, null)
 
   succeedWith(spawnImpl.calls[0].child, SAMPLE_REPORT)
@@ -956,7 +1031,7 @@ test('real HTTP: health answers on loopback and refuses a marker-less or foreign
       ok: true,
       version: PKG_VERSION,
       busy: false,
-      capabilities: { snapshot: true, history: true, cancel: true },
+      capabilities: { snapshot: true, history: true, cancel: true, tool: true, prompt: true },
       lastCheck: null,
     })
 
@@ -1819,4 +1894,325 @@ test('an older state.json without degradation fields still loads', async (t) => 
   const history = json(await request(harness.handler, makeReq({ url: HISTORY, headers: V2_HEADERS })))
   assert.deepEqual(history.entries[0].summary.degraded, [])
   assert.equal(history.entries[0].summary.degradedCount, 0)
+})
+
+/* ------------------- v2.13/v2.18: agent tool, prompt summary, Config schema */
+
+/** The single registered agent tool definition. */
+function toolDefinitionOf(harness) {
+  const entry = harness.tools.registrations[0]
+  assert.ok(entry, 'expected the agent tool to be registered on the tools service')
+  return entry.definition
+}
+
+/** The single registered prompt section. */
+function promptSectionOf(harness) {
+  const entry = harness.systemPrompt.sections[0]
+  assert.ok(entry, 'expected the prompt summary section to be registered')
+  return entry.section
+}
+
+test('agent tool registers the documented read-only definition', () => {
+  const harness = boot()
+  assert.equal(harness.tools.registrations.length, 1)
+  const definition = toolDefinitionOf(harness)
+
+  assert.equal(definition.name, 'cli_doctor_report')
+  assert.equal(typeof definition.description, 'string')
+  for (const required of ['只读', '不执行任何升级']) {
+    assert.ok(definition.description.includes(required), `description must mention ${required}`)
+  }
+  for (const forbidden of ['请运行', '立即升级', '交给 Agent']) {
+    assert.ok(!definition.description.includes(forbidden), `description must not contain ${forbidden}`)
+  }
+  assert.equal(typeof definition.execute, 'function')
+
+  assert.equal(definition.parameters.type, 'object')
+  assert.equal(definition.parameters.additionalProperties, false)
+  assert.deepEqual(Object.keys(definition.parameters.properties), ['includeDetails'])
+  assert.equal(definition.parameters.properties.includeDetails.type, 'boolean')
+  assert.equal(definition.parameters.required, undefined)
+
+  const schema = definition.output.schema
+  assert.equal(schema.type, 'object')
+  assert.equal(schema.additionalProperties, false)
+  for (const key of ['available', 'checkedAt', 'ageMs', 'stale', 'mode', 'summary', 'degraded', 'degradedRun', 'hint']) {
+    assert.ok(schema.properties[key], `output schema missing ${key}`)
+    assert.ok(schema.required.includes(key), `output schema must require ${key}`)
+  }
+  const rendered = definition.output.render({}, { available: false, hint: '请打开面板' })
+  assert.equal(Array.isArray(rendered), true)
+  assert.equal(rendered[0].type, 'text')
+  assert.match(rendered[0].text, /请打开面板/)
+  assert.match(rendered[0].text, /只读/)
+})
+
+test('agent tool execute is read-only: no spawn, no disk write, never throws', async (t) => {
+  const dataDir = makeTempDataDir(t)
+  const spawnImpl = makeSpawn()
+  const harness = boot({ spawn: spawnImpl, persist: true, dataDir })
+  const definition = toolDefinitionOf(harness)
+
+  assert.equal((await definition.execute({})).available, false)
+  assert.equal(spawnImpl.calls.length, 0, 'execute must never spawn a diagnosis')
+  assert.throws(() => statSync(path.join(dataDir, 'state.json')), /ENOENT/, 'execute must not write state')
+
+  for (const args of [undefined, null, 42, 'weird', { includeDetails: 'yes' }, { includeDetails: true }]) {
+    await assert.doesNotReject(() => definition.execute(args), `execute must tolerate ${JSON.stringify(args)}`)
+  }
+  const detailed = await definition.execute({ includeDetails: true })
+  assert.deepEqual(detailed.actionables, [])
+  assert.equal('actionables' in (await definition.execute({})), false)
+})
+
+test('agent tool reports an unavailable snapshot with a panel hint', async () => {
+  const harness = boot()
+  const definition = toolDefinitionOf(harness)
+  const value = await definition.execute({})
+
+  assert.equal(value.available, false)
+  assert.equal(value.checkedAt, null)
+  assert.equal(value.ageMs, null)
+  assert.equal(value.stale, true)
+  assert.equal(value.mode, null)
+  assert.deepEqual(value.summary, {
+    toolCount: 0, depCount: 0, updateCount: 0, recommendedCount: 0, reviewCount: 0,
+    unknownCount: 0, conflictCount: 0, uncertainCount: 0, degradedCount: 0,
+  })
+  assert.deepEqual(value.degraded, [])
+  assert.equal(value.degradedRun, null)
+  assert.match(value.hint, /一键诊断/, 'the hint must point at the panel button')
+  assert.match(value.hint, /只读/)
+})
+
+test('agent tool reports the completed snapshot and actionable names', async () => {
+  const spawnImpl = makeSpawn(child => { succeedWith(child, RICH_REPORT) })
+  const harness = boot({ spawn: spawnImpl })
+  const body = json(await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS })))
+
+  const value = await toolDefinitionOf(harness).execute({ includeDetails: true })
+  assert.equal(value.available, true)
+  assert.equal(value.checkedAt, body.checkedAt)
+  assert.equal(value.mode, 'full')
+  assert.equal(value.stale, false)
+  assert.ok(value.ageMs >= 0)
+  assert.deepEqual(value.summary, {
+    toolCount: 2, depCount: 2, updateCount: 1, recommendedCount: 1, reviewCount: 0,
+    unknownCount: 1, conflictCount: 1, uncertainCount: 1, degradedCount: 0,
+  })
+  assert.equal(value.hint, '')
+  assert.deepEqual(value.degraded, [])
+  assert.equal(value.degradedRun, null)
+  assert.deepEqual(value.actionables, ['safe-tool'])
+})
+
+test('agent tool marks a stale snapshot and asks for a panel refresh', async () => {
+  const spawnImpl = makeSpawn(child => { succeedWith(child, RICH_REPORT) })
+  const harness = boot({ spawn: spawnImpl, staleAfterHours: 0.000001 })
+  await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS }))
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  const value = await toolDefinitionOf(harness).execute({})
+  assert.equal(value.stale, true)
+  assert.match(value.hint, /一键诊断/)
+})
+
+test('agent tool caps the actionable tool list at 50 names', async () => {
+  const tools = Array.from({ length: 60 }, (_, index) => ({
+    name: `action-${String(index).padStart(2, '0')}`,
+    current: '1.0.0',
+    latest: '1.1.0',
+    outdated: true,
+    impact: { checked: true, dependents: [], indirect: [], conflicts: [], uncertain: [] },
+  }))
+  const report = { generated_at: '2026-12-06T00:00:00Z', managers: { homebrew: { tools, deps: [] } } }
+  const spawnImpl = makeSpawn(child => { succeedWith(child, report) })
+  const harness = boot({ spawn: spawnImpl })
+  await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS }))
+
+  const value = await toolDefinitionOf(harness).execute({ includeDetails: true })
+  assert.equal(value.summary.updateCount, 60)
+  assert.equal(value.actionables.length, 50)
+  assert.equal(value.actionables[0], 'action-00')
+})
+
+test('agent tool surfaces a protected degraded run without spawning', async () => {
+  const reports = [RICH_REPORT, DEGRADED_REPORT]
+  const spawnImpl = makeSpawn((child, index) => { succeedWith(child, reports[index - 1]) })
+  const harness = boot({ spawn: spawnImpl })
+  await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS }))
+  const degraded = json(await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS })))
+
+  const callsBefore = spawnImpl.calls.length
+  const value = await toolDefinitionOf(harness).execute({})
+  assert.equal(spawnImpl.calls.length, callsBefore, 'execute stays read-only')
+  assert.equal(value.available, true)
+  assert.deepEqual(value.degraded, [], 'the kept healthy snapshot has no degradation')
+  assert.equal(value.degradedRun.checkedAt, degraded.checkedAt)
+  assert.equal(value.degradedRun.degraded.length, 3)
+})
+
+test('prompt summary section is registered, bounded and empty before the first run', async () => {
+  const spawnImpl = makeSpawn(child => { succeedWith(child, RICH_REPORT) })
+  const harness = boot({ spawn: spawnImpl })
+  assert.deepEqual(harness.injected, [['tools'], ['systemPrompt']])
+  const section = promptSectionOf(harness)
+  assert.equal(section.name, 'cli-doctor.summary')
+  assert.ok(Number.isFinite(section.order), 'section order must be finite')
+  assert.equal(typeof section.text, 'function')
+  assert.equal(section.text(), '', 'no snapshot contributes no prompt text')
+
+  await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS }))
+  const line = section.text()
+  assert.ok(line.length > 0 && line.length <= 400, `prompt summary length ${line.length}`)
+  assert.match(line, /CLI Doctor/)
+  assert.match(line, /工具 2/)
+  assert.match(line, /full/)
+  assert.ok(!/请运行|立即升级/.test(line))
+})
+
+test('prompt summary marks a stale snapshot and a protected degraded run', async () => {
+  const staleSpawn = makeSpawn(child => { succeedWith(child, RICH_REPORT) })
+  const staleHarness = boot({ spawn: staleSpawn, staleAfterHours: 0.000001 })
+  await request(staleHarness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS }))
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const staleLine = promptSectionOf(staleHarness).text()
+  assert.match(staleLine, /已过期/)
+  assert.ok(staleLine.length <= 400)
+
+  const reports = [RICH_REPORT, DEGRADED_REPORT]
+  const spawnImpl = makeSpawn((child, index) => { succeedWith(child, reports[index - 1]) })
+  const harness = boot({ spawn: spawnImpl })
+  await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS }))
+  await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS }))
+  const line = promptSectionOf(harness).text()
+  assert.match(line, /最近一次检查已降级/)
+  assert.ok(line.length <= 400)
+})
+
+test('health capabilities report agent tool and prompt registration', async () => {
+  const full = boot()
+  assert.deepEqual(full.injected, [['tools'], ['systemPrompt']])
+  const fullHealth = json(await request(full.handler, makeReq({ url: HEALTH, headers: V2_HEADERS })))
+  assert.deepEqual(fullHealth.capabilities, {
+    snapshot: true, history: true, cancel: true, tool: true, prompt: true,
+  })
+
+  const none = boot({}, { tools: false, systemPrompt: false })
+  const noneHealth = json(await request(none.handler, makeReq({ url: HEALTH, headers: V2_HEADERS })))
+  assert.equal(noneHealth.capabilities.tool, false)
+  assert.equal(noneHealth.capabilities.prompt, false)
+  assert.equal(noneHealth.capabilities.snapshot, true)
+
+  const promptOnlyMissing = boot({}, { systemPrompt: false })
+  const promptHealth = json(await request(promptOnlyMissing.handler, makeReq({ url: HEALTH, headers: V2_HEADERS })))
+  assert.equal(promptHealth.capabilities.tool, true)
+  assert.equal(promptHealth.capabilities.prompt, false)
+
+  full.disposeFiber()
+  assert.equal(full.tools.registrations.length, 0, 'fiber disposal unregisters the tool')
+  assert.equal(full.systemPrompt.sections.length, 0, 'fiber disposal unregisters the prompt section')
+  const disposedHealth = json(await request(full.handler, makeReq({ url: HEALTH, headers: V2_HEADERS })))
+  assert.equal(disposedHealth.capabilities.tool, false)
+  assert.equal(disposedHealth.capabilities.prompt, false)
+})
+
+test('the plugin keeps serving routes when agent services are missing', async () => {
+  const spawnImpl = makeSpawn(child => { succeedWith(child, RICH_REPORT) })
+  const harness = boot({ spawn: spawnImpl }, { tools: false, systemPrompt: false })
+  const health = json(await request(harness.handler, makeReq({ url: HEALTH, headers: V2_HEADERS })))
+  assert.equal(health.ok, true)
+  assert.equal(health.capabilities.tool, false)
+  assert.equal(health.capabilities.prompt, false)
+
+  const body = json(await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS })))
+  assert.equal(body.ok, true)
+  assert.equal(spawnImpl.calls.length, 1)
+})
+
+test('agent registration failures are tolerated instead of breaking the plugin', async () => {
+  const harness = boot({}, { tools: 'throw', systemPrompt: 'throw' })
+  const health = json(await request(harness.handler, makeReq({ url: HEALTH, headers: V2_HEADERS })))
+  assert.equal(health.ok, true)
+  assert.equal(health.capabilities.tool, false)
+  assert.equal(health.capabilities.prompt, false)
+  assert.equal(harness.tools.registrations.length, 0)
+  assert.equal(harness.systemPrompt.sections.length, 0)
+})
+
+test('the exported Config schema mirrors the resolveConfig defaults', async () => {
+  assert.equal(typeof host.Config, 'function')
+  assert.deepEqual(host.Config({}), {
+    autoCheck: true,
+    staleAfterHours: 12,
+    keepHistory: 20,
+    checkTimeoutMs: 900000,
+    pypiIndex: '',
+    pipTimeoutMs: 90000,
+  })
+  const custom = host.Config({
+    autoCheck: false,
+    staleAfterHours: 6,
+    pypiIndex: 'https://mirror.example/simple',
+    pipTimeoutMs: 120000,
+  })
+  assert.equal(custom.autoCheck, false)
+  assert.equal(custom.staleAfterHours, 6)
+  assert.equal(custom.keepHistory, 20)
+  assert.equal(custom.checkTimeoutMs, 900000)
+  assert.equal(custom.pypiIndex, 'https://mirror.example/simple')
+  assert.equal(custom.pipTimeoutMs, 120000)
+  assert.throws(() => host.Config({ staleAfterHours: 'x' }), /staleAfterHours/)
+
+  // Behavioural parity: schema-resolved config drives the same runtime paths as
+  // the literal object (TTL, pypi flag, pip timeout env).
+  const spawnImpl = makeSpawn(child => { succeedWith(child, RICH_REPORT) })
+  const harness = boot({
+    spawn: spawnImpl,
+    ...host.Config({ staleAfterHours: 6, pypiIndex: 'https://mirror.example/simple', pipTimeoutMs: 70000 }),
+  })
+  await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS }))
+  assert.deepEqual(spawnImpl.calls[0].args, [
+    CHECK_PATH, '--json', '--no-update', '--pypi-index', 'https://mirror.example/simple',
+  ])
+  assert.equal(spawnImpl.calls[0].opts.env.CLICHR_PIP_TIMEOUT_MS, '70000')
+  const snapshot = json(await request(harness.handler, makeReq({ url: SNAPSHOT, headers: V2_HEADERS })))
+  assert.equal(snapshot.cache.ttlMs, 6 * 60 * 60 * 1000)
+  assert.equal(snapshot.cache.autoCheck, true)
+})
+
+test('the module still loads and mounts when schemastery is not installed', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cli-doctor-no-schema-'))
+  try {
+    // A copy of the host half outside the package has no node_modules, so the
+    // optional dynamic import fails exactly like a missing optional dependency.
+    writeFileSync(path.join(dir, 'host.mjs'), readFileSync(SOURCE_PATH, 'utf8'))
+    const mod = await import(`${pathToFileURL(path.join(dir, 'host.mjs')).href}?isolated=${Date.now()}`)
+    assert.equal(mod.Config, undefined, 'a failed import must leave Config undefined')
+    assert.equal(mod.name, 'cli-doctor')
+    assert.deepEqual(mod.inject, ['webServer'])
+    assert.equal(typeof mod.apply, 'function')
+    assert.equal(typeof mod.degradeReport, 'function')
+
+    const routes = []
+    const ctx = {
+      webServer: { register(route) { routes.push(route); return () => {} } },
+      effect(callback) { callback(); return () => {} },
+    }
+    mod.apply(ctx, { persist: false })
+    assert.equal(routes.length, 1)
+    const res = { writeHead(status) { this.status = status }, end(body) { this.body = body } }
+    routes[0].handler({
+      method: 'GET',
+      url: HEALTH,
+      headers: { host: '127.0.0.1', 'sec-fetch-site': 'same-origin' },
+      socket: { remoteAddress: '127.0.0.1' },
+    }, res)
+    const payload = JSON.parse(res.body)
+    assert.equal(payload.ok, true)
+    assert.equal(payload.capabilities.tool, false)
+    assert.equal(payload.capabilities.prompt, false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

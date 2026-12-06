@@ -5,9 +5,11 @@
 
 - 插件包名：`dsh-cli-doctor`
 - 侧边栏入口 id：`cli-doctor`（顺序 30，在 Plugins、Schedules 之后）
-- 运行面：Host 半体（`src/host/index.js`，注册 `/api/cli-doctor/*`）+ 浏览器半体（`lib/client.js`，注册侧栏 slot）
-- 运行时依赖：无（client bundle 只 require `react` / `react/jsx-runtime`）
-- 契约：`CONTRACT.md` v2（随包发布；含 2026-11-06 与 2026-12-06 两批增补，增补优先于 v1 正文）
+- 运行面：Host 半体（`src/host/index.js`，注册 `/api/cli-doctor/*`、`cli_doctor_report` 工具与 `cli-doctor.summary` prompt 段）
+  + 浏览器半体（`lib/client.js`，注册 `sidebar.panellist` / `main` / `shell.overlay` / `plugins.row.config` 四个 seat）
+- 运行时依赖：client bundle 仍只 require `react` / `react/jsx-runtime`；Host 多一个**可选**普通依赖
+  `@deepseek-ai/schemastery`（缺失时自动不导出 Config schema，插件照常加载）
+- 契约：`CONTRACT.md` v2（随包发布；含 2026-11-06 / 2026-12-06 两批增补；本版由 §v2.13–§v2.19 定义第二批）
 - 与 Codex 侧栏插件互不影响：本目录自包含，不改动 `plugin.json`、`mcp.json`、`codex-server.js`、
   `dashboard/**` 等任何 Codex 适配文件
 
@@ -37,6 +39,14 @@
   整体从约 10 分钟降到 ≤90 s。pip 单次尝试超时可用 `pipTimeoutMs` 配置（默认 90000 ms）。
 - **展示元数据（M4）**：随包发布 `locale/zh.json`、`locale/en.json` 与 `icon.svg`，
   Plugins 页可读取 `meta.title`/`meta.description` 与插件图标（详见下文「展示元数据」）。
+- **Agent 只读工具（N1）**：Host 注册 `cli_doctor_report` 工具与 `cli-doctor.summary` prompt 摘要段
+  （可选注入；服务缺失时静默不注册）。工具只读最近快照，**绝不触发诊断/不执行升级/不写盘**；
+  `/health.capabilities` 用 `tool`/`prompt` 如实反映是否注册（详见下文「Agent 工具与 prompt 摘要」）。
+- **侧栏徽标（N2）**：CLI Doctor 行内显示「有可用更新」计数徽标，挂载时**一次性**读快照、**无定时器**；
+  >99 显示 `99+`，降级时带 `data-degraded` 标记，`updateCount === 0` 不显示。
+- **完成通知（N4）**：一次手动/过期自动检查完成且存在可行动项时，窗口右上浮层出现计数通知
+  （「查看看板」/「忽略」，20 s 自动消失，click-through 且声明 `data-window-drag-exclude`）；
+  fast 结果不弹、无检查完成不弹。
 - **只读边界（永久）**：只检查、只生成建议命令供用户自行复制执行；**不执行升级、不接管包管理器、
   不提供「交给 Agent 执行升级」入口**。面板的升级命令只能复制，插件不会运行它。
 - **主题与可访问性**：状态色使用 `var(--dsw-alias-*, 回退值)` 主题 token；自动检查/取消用
@@ -100,7 +110,7 @@ dsh-cli-doctor（源码与工程契约在 https://github.com/MaxHou-infinity/cli
 | 方式 | 操作 |
 |---|---|
 | npm（推荐） | `dsh plugin --profile <profile> add dsh-cli-doctor`；或左侧栏 **Plugins** → **Add plugin** → 填 `dsh-cli-doctor` |
-| 本地路径（开发用） | 左侧栏 **Plugins** → **Add plugin** → 填本目录绝对路径；或 `dsh plugin --profile <profile> add <本目录绝对路径>` |
+| 本地路径（开发用） | 左侧栏 **Plugins** → **Add plugin** → 填本目录绝对路径；或 `dsh plugin --profile <profile> add <本目录绝对路径>`。首次使用先 `cd dsh && npm install`，否则配置页没有 Config schema（插件仍可用） |
 | Git | **可用**（见下）：`dsh plugin --profile <profile> add "github:MaxHou-infinity/cli-doctor"` |
 
 ### Git 安装（仓库根与 dsh/ 子目录等价）
@@ -142,7 +152,9 @@ curl -sS -H 'sec-fetch-site: same-origin' http://127.0.0.1:<port>/api/cli-doctor
 4. 面板底部固定显示「只读检查，未执行任何升级」；没有任何升级动作发生。
 5. 若上次检查有生态未联网核对，面板顶部会显示降级条（受影响生态 + 原因）；此时显示的可能是上一次
    完整快照，并带「最近一次检查已降级」提示。
-6. 需要重启才能生效时，插件管理器会明确返回 `restart-required`。
+6. 面板上方出现工具栏（搜索/筛选/排序/密度/命令复制/fast）；结果默认紧凑行，点「展开」看详情。
+7. 侧栏图标在 `updateCount > 0` 时显示数字徽标；Agent 会话可通过 `cli_doctor_report` 读取同一份只读摘要。
+8. 需要重启才能生效时，插件管理器会明确返回 `restart-required`。
 
 ## Host 接口（CONTRACT v2.1）
 
@@ -151,7 +163,7 @@ curl -sS -H 'sec-fetch-site: same-origin' http://127.0.0.1:<port>/api/cli-doctor
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET/HEAD | `/api/cli-doctor/health` | `{ok, version, busy, capabilities:{snapshot,history,cancel}, lastCheck\|null}`；`lastCheck` 含 `checkedAt/mode/ageMs/degraded/degradedCount` |
+| GET/HEAD | `/api/cli-doctor/health` | `{ok, version, busy, capabilities:{snapshot,history,cancel,tool,prompt}, lastCheck\|null}`；`lastCheck` 含 `checkedAt/mode/ageMs/degraded/degradedCount`；`tool`/`prompt` 表示 Agent 工具与 prompt 段是否已注册 |
 | GET/HEAD | `/api/cli-doctor/snapshot[?full=1]` | `{ok, snapshot:{checkedAt,mode,elapsedMs,ageMs,stale,summary,report?}\|null, busy, cache:{ttlMs,autoCheck}, degradedRun}`；`summary` 含 `degraded/degradedCount`；`full=1` 才带完整报告，无缓存时 `snapshot:null`（不是 404）；`degradedRun:{checkedAt,degraded}\|null` 表示被保护下来的降级 run |
 | GET/HEAD | `/api/cli-doctor/status` | `{ok, busy, running:{startedAt,elapsedMs,mode,waiters,phase,stage}\|null, lastCheck, cache:{ttlMs}}`；`phase` ∈ `running/brew-update/pip-outdated/pip-mirror-fallback`，`stage` 为最近一条检查器 stderr 标记（≤120 字符，不伪造百分比） |
 | GET/HEAD | `/api/cli-doctor/history[?limit=N]` | `{ok, entries:[{checkedAt,mode,elapsedMs,summary}]}`，新→旧；`summary` 含 `degraded/degradedCount` |
@@ -163,6 +175,10 @@ Host 配置（`cordis.patch.yml` 默认块，代码内 `resolveConfig` 兜底）
 `pypiIndex`（可选，非空时为 check.js 追加 `--pypi-index <url>`，例如清华镜像）、
 `pipTimeoutMs:90000`（pip 单次尝试超时，透传为子进程 env `CLICHR_PIP_TIMEOUT_MS`）；
 运行数据落在 `config.dataDir || ($DSH_HOME || ~/.dsh)/storages/cli-doctor/state.json`（原子写，0700/0600）。
+
+Host 还导出可选的 `Config`（`@deepseek-ai/schemastery`）：只声明上面这六个**已实现**键，
+默认值与 `resolveConfig` 一致，供 DSH 的配置面板/Inspect 投影；依赖缺失时导入失败、`Config` 为
+`undefined`，插件与所有路由照常工作（配置页显示只读说明）。
 
 ## 降级可见性（未联网核对）
 
@@ -199,6 +215,69 @@ Host 配置（`cordis.patch.yml` 默认块，代码内 `resolveConfig` 兜底）
 未设置 `meta.detail`，详情沿用本 README。`npm pack --dry-run` 会核对 locale/icon 确实进入发布包；
 安装时无需构建。修改 `meta.description` 时必须与实际能力一致（插件只读、缓存、过期自动检查、
 可取消、复制报告、汇总卡筛选），不得写未实现的功能。
+
+## Agent 工具与 prompt 摘要（N1）
+
+Host 通过平台的可选服务注册两个 Agent 面：
+
+| 面 | 内容 |
+|---|---|
+| 工具名 | `cli_doctor_report`（只读） |
+| 参数 | JSON Schema `{includeDetails?: boolean}`，`additionalProperties:false` |
+| 输出 | `{available, checkedAt, ageMs, stale, mode, summary, degraded, degradedRun, hint}`，`includeDetails:true` 时另带 `actionables: string[]`（≤50 条） |
+| 行为 | 只读最近一次快照/落盘状态；**不触发诊断、不 spawn 子进程、不写盘、不执行升级**；无快照/过期返回 `hint` 让用户在面板点「一键诊断」 |
+| prompt 段 | `cli-doctor.summary`，order `500`，≤400 字符（时间/档位/五计数/依赖冲突与待核验/过期判定）；无快照返回空串 |
+| 能力披露 | `GET /api/cli-doctor/health` → `capabilities.tool` / `capabilities.prompt`（注册成功为 `true`） |
+
+服务缺失（例如非 Agent profile）时插件不注册、也不报错。工具描述与输出文本始终写明只读与不执行升级。
+
+## 侧栏徽标与完成通知（N2 / N4）
+
+- **徽标**：由 `sidebar.panellist` 行内的图标组件自绘；数据来自挂载时**一次** `GET /snapshot`
+  （`full:false`，只取摘要）加模块 store 订阅（面板完成检查后自动更新）。无快照、`stale`、
+  或 `updateCount === 0` 时不显示；>99 显示 `99+`；降级时保留计数并加 `data-degraded="true"`。
+  徽标 `aria-hidden`（计数在面板汇总区有可读文本），行 `label` 仍为静态 `CLI Doctor`；**没有任何定时器**，
+  dispose 时退订。
+- **通知**：注册 `shell.overlay` 一项（id `cli-doctor.notify`，order 60）。仅在**检查从运行中变成完成**、
+  有可行动项且不是 fast 结果时出现；内容为「诊断完成 · N 项有可用更新」+「查看看板」（切面板并聚焦）
+  +「忽略」。信息级 20 s 自动消失；默认 click-through，仅卡片自身接收指针事件；卡片可见元素声明
+  `data-window-drag-exclude`（macOS 窗口拖动区不被遮挡）。dispose 移除注册并清掉定时器。
+
+## 面板第二批：工具栏 / 紧凑行 / 命令复制 / 历史 diff / fast 入口（N3 / N7）
+
+- **工具栏**（有结果时常驻，位于汇总区之下）：搜索（匹配 name/current/latest/upgrade_cmd/note/impact.scope，
+  150 ms 防抖；`/` 聚焦、`Esc` 清空）、生态多选、状态多选（复用汇总卡判定）、「只看可行动」、
+  依赖层开关、排序（严重度 / 名称）、密度（紧凑 / 标准）、「复制全部建议命令」、fast 入口。
+- **紧凑行**（默认，约 48 px）：按需展开详情；密度切换标准卡片。筛选/排序/密度/展开集合都保存在
+  client store，切页再回仍保留（插件卸载/重载时重置）。
+- **命令复制**：行内「复制命令」只在存在可执行建议命令时出现；「复制全部建议命令」**只含
+  `recommended` 项**并在每条命令前附来源注释（`# 生态 · 工具（…本插件不执行，仅供人工核对）`）。
+  复用与复制报告相同的剪贴板 seam 与只读 textarea 降级。
+- **历史 diff**：「与上次相比」区块显示新增可更新 / 已解决 / 新增依赖冲突（读 `/history?limit=2`）；
+  只有一条历史记录时隐藏。
+- **fast 入口**：「快速检查（不联网比对版本）」→ `POST /check?mode=fast&force=1`；结果显式显示
+  「快速档」与 caveat，**不得作为升级结论**。
+
+## 多语言（N5）
+
+- client 可选接入平台 `locale` 服务（`ctx.get('locale')`），注册命名空间 `cliDoctor` 的 `zh` / `en`
+  两套扁平字典（键集完全对齐）。
+- 面板、徽标 title、完成通知、配置页、导出报告固定句、请求失败文案全部字典驱动；报告正文
+  （`scope` / `note` / `operational_review`）仍由 `check.js` 以中文产出，不在 UI locale 范围。
+- 平台没有 locale 服务（或命名空间注册被拒）时回退内置中文，**不会出现裸 key 或空白**。
+
+## 配置 schema 与配置页（N6）
+
+- Host 导出 `Config`（`@deepseek-ai/schemastery`，**普通 dependency** 而非 peer）：仅声明
+  `autoCheck` / `staleAfterHours` / `keepHistory` / `checkTimeoutMs` / `pypiIndex` / `pipTimeoutMs`
+  六个已实现键，默认值与 `resolveConfig` 一致。`dsh --profile <p> --dump-config-schema` 可看到投影。
+- `import('@deepseek-ai/schemastery')` 失败（离线、裁剪安装、未来加载器）时插件**照常加载**，
+  配置页显示只读说明。
+- 本地 `link:`/Git 安装拿到的是源码目录：如要让配置表单出现，需先在 `dsh/` 执行一次
+  `npm install`（安装普通依赖；不会写回版本、也不触发发布构建）；不装也能用，只是没有 schema。
+- client 注册 `plugins.row.config`（key `dsh-cli-doctor#cli-doctor`），用 `ctx.configForms.get('cli-doctor')`
+  读写，支持 `view:'summary'`（一行为说明）与 `'page'`（自绘控件 + 保存）；无 schema / 不可用 /
+  不可写 / 加载中一律只读说明且不渲染控件。
 
 ## 开发
 
@@ -259,8 +338,11 @@ npm run verify
 # 3. 端到端（真实 profile + 真实浏览器；不碰 ~/.dsh）
 bash test/e2e/run-all.sh --port 19390 # 必须 ALL STAGES PASSED
 
-# 4. 检查真正会被发布的文件（不含 scripts/、test/、CONTRACT.md）
+# 4. 检查真正会被发布的文件（不含 scripts/、test/；含 CONTRACT.md / locale / icon）
 npm pack --dry-run
+
+# 4b. 确认构建产物身份：build-repro 的 EXPECTED_CLIENT_SHA256 与本机 lib/client.js 一致
+shasum -a 256 lib/client.js
 
 # 5. 发布（预构建产物已提交，安装方不需要跑构建脚本）
 npm publish
@@ -271,6 +353,7 @@ dsh plugin --profile <scratch2> add "github:MaxHou-infinity/cli-doctor"
 ```
 
 更新根 `CHANGELOG.md`（CLI Doctor 的 Skill / CLI / Codex 插件 / DSH 插件共用一个版本记录）。
+本版（0.4.0）起 Host 首次带可选 schemastery 普通依赖；发布预构建包不需要单独 `npm install`。
 
 ## 社区目录收录
 
@@ -279,6 +362,7 @@ dsh plugin --profile <scratch2> add "github:MaxHou-infinity/cli-doctor"
 - 仓库需带 GitHub topic `dsh-plugin`（本仓库已有）；
 - 仓库里**任意** `package.json` 声明 `dsh.bundle` 即可，monorepo 子目录算数（CI 会遍历整棵树）；
   根 `package.json` 也声明了一份 `dsh.bundle` 指向 `./dsh/cordis.patch.yml`，这样只读仓库根的扫描器也能识别；
+- 本版已做只读核对并备好 PR 草稿（版本指向 0.4.0）：`.review/catalog-pr-draft.md`（未向第三方仓库提交）。
 - **awesome-dsh-plugin 是人工 PR 收录**：一个文件 `data/plugins/MaxHou-infinity__cli-doctor.yml`
   （`url` / `name` / `category` / `description.en` 必填），合并后 dshmarket、dshmarketplace、
   dshget 等派生目录会跟随更新；README 由脚本生成，不要手工编辑。

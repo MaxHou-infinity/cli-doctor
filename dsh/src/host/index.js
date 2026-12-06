@@ -1,10 +1,14 @@
 /**
  * cli-doctor — DSH Host half.
  *
- * A Cordis function plugin with zero third-party imports: every module it
- * touches comes from the `node:` builtin namespace. It owns one prefix route,
- * `/api/cli-doctor`, which exposes the read-only diagnosis surface described by
- * `CONTRACT.md` §2 (v1) plus the v2 additions in §v2.1/§v2.2:
+ * A Cordis function plugin whose static imports are all `node:`. The single
+ * optional third-party import is the dynamic `@deepseek-ai/schemastery` probe
+ * behind the Config schema (CONTRACT.md §v2.18); when it is unavailable the
+ * plugin still loads and `resolveConfig` stays authoritative.
+ *
+ * It owns one prefix route, `/api/cli-doctor`, which exposes the read-only
+ * diagnosis surface described by `CONTRACT.md` §2 (v1) plus the v2 additions in
+ * §v2.1/§v2.2:
  *
  *   GET | HEAD /api/cli-doctor/health              liveness + capabilities + lastCheck
  *   GET | HEAD /api/cli-doctor/snapshot[?full=1]   cached snapshot (summary; report with full=1)
@@ -42,7 +46,15 @@
  *
  * Configuration (CONTRACT.md §v2.10): `pypiIndex` appends `--pypi-index <url>`,
  * `pipTimeoutMs` is exported to the child as `CLICHR_PIP_TIMEOUT_MS` (default
- * 90000).
+ * 90000). The optional Config schema (§v2.18) declares exactly those six
+ * implemented keys; its defaults mirror `resolveConfig`.
+ *
+ * Agent surface (CONTRACT.md §v2.13): with the `tools` service the plugin
+ * registers the strictly read-only `cli_doctor_report` tool (it never starts a
+ * diagnosis, never spawns and never writes); with `systemPrompt` it registers
+ * the `cli-doctor.summary` section (≤400 chars, empty before the first run).
+ * Both registrations are optional and surfaced through `/health.capabilities`
+ * as `tool` / `prompt`.
  *
  * The route is fenced three ways (see isTrustedRequest): a loopback socket
  * address, a loopback Host authority, and a browser same-origin marker. The
@@ -165,6 +177,23 @@ const MANAGERS = ['homebrew', 'npm_global', 'python_pip', 'rust_bun_uv', 'self_u
 /** Item kinds, matching the dashboard's `kind` argument for the view rules. */
 const KIND_TOOL = 'tool'
 const KIND_DEP = 'dep'
+
+/** Agent surface bounds and identifiers (CONTRACT.md §v2.13). */
+const TOOL_NAME = 'cli_doctor_report'
+const TOOL_MAX_ACTIONABLES = 50
+const PROMPT_SECTION_NAME = 'cli-doctor.summary'
+const PROMPT_SECTION_ORDER = 500
+const PROMPT_SUMMARY_MAX_CHARS = 400
+const NO_SNAPSHOT_HINT = '还没有诊断结果。请打开左侧栏 CLI Doctor 面板并点击「一键诊断」；本工具只读，不会触发诊断。'
+const STALE_HINT = '最近一次结果已过期。请打开左侧栏 CLI Doctor 面板并点击「一键诊断」刷新；本工具只读，不会触发诊断。'
+const FRESH_HINT = ''
+const READ_ONLY_FOOTER = '只读：本工具不触发诊断、不执行任何升级；结果来自最近一次手动检查。'
+
+/** Tool description: it must state read-only + no upgrades. */
+const TOOL_DESCRIPTION =
+  '读取 CLI Doctor 最近一次只读诊断的摘要（工具/依赖计数、依赖冲突与待核验、降级信息、可行动清单）。' +
+  '只读：不会触发诊断、不写入文件、不执行任何升级。结果过期或没有快照时返回 hint，' +
+  '提示用户在左侧栏 CLI Doctor 面板点击「一键诊断」。'
 
 /* -------------------------------------------------------------------------- */
 /* response helpers                                                           */
@@ -1293,6 +1322,350 @@ function degradedRunOf(state) {
 }
 
 /* -------------------------------------------------------------------------- */
+/* agent surface: read-only report tool + prompt summary (CONTRACT §v2.13)    */
+/* -------------------------------------------------------------------------- */
+
+/** JSON Schema for the tool parameters (compiled form, no defineTool DSL). */
+const TOOL_PARAMETERS = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    includeDetails: {
+      type: 'boolean',
+      description: '是否附带可行动工具名列表（最多 50 条）。只读，不会触发诊断。',
+    },
+  },
+}
+
+/** One degradation entry in the tool output. */
+const TOOL_DEGRADED_ITEM_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    manager: { type: 'string' },
+    reason: { type: 'string' },
+    detail: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+  },
+  required: ['manager', 'reason'],
+}
+
+/** `degradedRun` is null or the protected degraded run summary. */
+const TOOL_DEGRADED_RUN_SCHEMA = {
+  oneOf: [
+    { type: 'null' },
+    {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        checkedAt: { type: 'string' },
+        degraded: { type: 'array', items: TOOL_DEGRADED_ITEM_SCHEMA },
+      },
+      required: ['checkedAt', 'degraded'],
+    },
+  ],
+}
+
+/** Canonical output shape of `cli_doctor_report`. */
+const TOOL_OUTPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    available: { type: 'boolean' },
+    checkedAt: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+    ageMs: { oneOf: [{ type: 'number' }, { type: 'null' }] },
+    stale: { type: 'boolean' },
+    mode: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+    summary: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        toolCount: { type: 'number' },
+        depCount: { type: 'number' },
+        updateCount: { type: 'number' },
+        recommendedCount: { type: 'number' },
+        reviewCount: { type: 'number' },
+        unknownCount: { type: 'number' },
+        conflictCount: { type: 'number' },
+        uncertainCount: { type: 'number' },
+        degradedCount: { type: 'number' },
+      },
+      required: [
+        'toolCount', 'depCount', 'updateCount', 'recommendedCount', 'reviewCount',
+        'unknownCount', 'conflictCount', 'uncertainCount', 'degradedCount',
+      ],
+    },
+    degraded: { type: 'array', items: TOOL_DEGRADED_ITEM_SCHEMA },
+    degradedRun: TOOL_DEGRADED_RUN_SCHEMA,
+    hint: { type: 'string' },
+    actionables: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['available', 'checkedAt', 'ageMs', 'stale', 'mode', 'summary', 'degraded', 'degradedRun', 'hint'],
+}
+
+/** Short relative time for the agent/prompt text. */
+function describeAge(ageMs) {
+  if (!Number.isFinite(ageMs)) return '时间未知'
+  if (ageMs < 60 * 1000) return '刚刚'
+  const minutes = Math.round(ageMs / (60 * 1000))
+  if (minutes < 60) return `${minutes} 分钟前`
+  const hours = Math.round(minutes / 60)
+  if (hours < 48) return `${hours} 小时前`
+  return `${Math.round(hours / 24)} 天前`
+}
+
+/** Finite number or 0, for defensive rendering. */
+function finiteOrZero(value) {
+  return Number.isFinite(value) ? value : 0
+}
+
+/** Zeroed count block for an unavailable snapshot. */
+function zeroAgentCounts() {
+  return {
+    toolCount: 0,
+    depCount: 0,
+    updateCount: 0,
+    recommendedCount: 0,
+    reviewCount: 0,
+    unknownCount: 0,
+    conflictCount: 0,
+    uncertainCount: 0,
+    degradedCount: 0,
+  }
+}
+
+/** Compact counter block for the agent surface (no timestamps/mode). */
+function agentCounts(summary) {
+  const record = asRecord(summary)
+  return {
+    toolCount: finiteOrZero(record.toolCount),
+    depCount: finiteOrZero(record.depCount),
+    updateCount: finiteOrZero(record.updateCount),
+    recommendedCount: finiteOrZero(record.recommendedCount),
+    reviewCount: finiteOrZero(record.reviewCount),
+    unknownCount: finiteOrZero(record.unknownCount),
+    conflictCount: finiteOrZero(record.conflictCount),
+    uncertainCount: finiteOrZero(record.uncertainCount),
+    degradedCount: finiteOrZero(record.degradedCount),
+  }
+}
+
+/**
+ * Actionable tool names for `includeDetails` (recommended/updatable, ≤50).
+ * Pure report reads only — never spawns or writes.
+ */
+function actionablesOf(report) {
+  const managers = asRecord(asRecord(report).managers)
+  const names = []
+  for (const key of MANAGERS) {
+    const manager = managers[key]
+    if (!manager || typeof manager !== 'object' || Array.isArray(manager)) continue
+    for (const tool of asArray(manager.tools)) {
+      const record = asRecord(tool)
+      const actionable = recommendationTone(tool, KIND_TOOL) === 'recommended' ||
+        statusTone(tool, KIND_TOOL) === 'update'
+      if (!actionable) continue
+      const name = typeof record.name === 'string' ? record.name : ''
+      if (name === '' || names.includes(name)) continue
+      names.push(name)
+      if (names.length >= TOOL_MAX_ACTIONABLES) return names
+    }
+  }
+  return names
+}
+
+/**
+ * Read-only snapshot view for the agent. Pure reads of instance state: this
+ * never starts a diagnosis, never spawns and never persists.
+ */
+function agentSnapshotView(state, includeDetails) {
+  const details = includeDetails === true
+  const degradedRun = degradedRunOf(state)
+  const snapshot = state.snapshot
+  if (snapshot === null || snapshot === undefined) {
+    const value = {
+      available: false,
+      checkedAt: null,
+      ageMs: null,
+      stale: true,
+      mode: null,
+      summary: zeroAgentCounts(),
+      degraded: [],
+      degradedRun,
+      hint: NO_SNAPSHOT_HINT,
+    }
+    if (details) value.actionables = []
+    return value
+  }
+  const summary = normalizeSummary(snapshot.summary)
+  const ageMs = ageMsOf(snapshot.checkedAt)
+  const stale = isStale(state, ageMs)
+  const value = {
+    available: true,
+    checkedAt: snapshot.checkedAt,
+    ageMs,
+    stale,
+    mode: snapshot.mode,
+    summary: agentCounts(summary),
+    degraded: summary.degraded,
+    degradedRun,
+    hint: stale ? STALE_HINT : FRESH_HINT,
+  }
+  if (details) value.actionables = actionablesOf(snapshot.report)
+  return value
+}
+
+/** Text renderer for `cli_doctor_report`; never throws on odd input. */
+function renderAgentReport(value) {
+  try {
+    const record = asRecord(value)
+    const lines = []
+    if (record.available !== true) {
+      lines.push(`CLI Doctor：${typeof record.hint === 'string' && record.hint !== '' ? record.hint : NO_SNAPSHOT_HINT}`)
+      lines.push(READ_ONLY_FOOTER)
+      return [{ type: 'text', text: lines.join('\n') }]
+    }
+    const summary = asRecord(record.summary)
+    lines.push(
+      `CLI Doctor 只读摘要｜上次检查 ${describeAge(record.ageMs)}（${String(record.mode)}${record.stale === true ? '，已过期' : ''}）`,
+    )
+    lines.push(
+      `工具 ${finiteOrZero(summary.toolCount)} / 有更新 ${finiteOrZero(summary.updateCount)} / ` +
+      `建议 ${finiteOrZero(summary.recommendedCount)} / 需核验 ${finiteOrZero(summary.reviewCount)} / ` +
+      `待核验 ${finiteOrZero(summary.unknownCount)}；依赖 ${finiteOrZero(summary.depCount)}` +
+      `（冲突 ${finiteOrZero(summary.conflictCount)} / 待核验 ${finiteOrZero(summary.uncertainCount)}）`,
+    )
+    const degraded = Array.isArray(record.degraded) ? record.degraded : []
+    if (degraded.length > 0) {
+      const labels = degraded.map((entry) => {
+        const item = asRecord(entry)
+        return `${typeof item.manager === 'string' ? item.manager : 'unknown'}/${typeof item.reason === 'string' ? item.reason : 'unknown'}`
+      })
+      lines.push(`降级：${labels.join('、')}（未联网核对的生态不计入冲突/待核验结论）`)
+    }
+    const degradedRun = asRecord(record.degradedRun)
+    if (typeof degradedRun.checkedAt === 'string' && degradedRun.checkedAt !== '') {
+      lines.push(`最近一次检查已降级（${describeAge(ageMsOf(degradedRun.checkedAt))}），当前显示上一次完整结果。`)
+    }
+    if (typeof record.hint === 'string' && record.hint !== '') lines.push(record.hint)
+    const actionables = Array.isArray(record.actionables)
+      ? record.actionables.filter(name => typeof name === 'string' && name !== '')
+      : []
+    if (actionables.length > 0) lines.push(`可行动工具：${actionables.join('、')}`)
+    lines.push(READ_ONLY_FOOTER)
+    return [{ type: 'text', text: lines.join('\n') }]
+  } catch {
+    return [{ type: 'text', text: 'CLI Doctor：摘要渲染失败。只读；不触发诊断、不执行升级。' }]
+  }
+}
+
+/** The plain-object ToolDefinition registered under `cli_doctor_report`. */
+function createAgentToolDefinition(state) {
+  return {
+    name: TOOL_NAME,
+    description: TOOL_DESCRIPTION,
+    parameters: TOOL_PARAMETERS,
+    output: {
+      schema: TOOL_OUTPUT_SCHEMA,
+      render: (_args, value) => renderAgentReport(value),
+    },
+    async execute(args) {
+      const includeDetails = args !== null && typeof args === 'object' && asRecord(args).includeDetails === true
+      try {
+        return agentSnapshotView(state, includeDetails)
+      } catch (error) {
+        log(state.options, `agent tool read failed: ${messageOf(error)}`)
+        const value = {
+          available: false,
+          checkedAt: null,
+          ageMs: null,
+          stale: true,
+          mode: null,
+          summary: zeroAgentCounts(),
+          degraded: [],
+          degradedRun: null,
+          hint: NO_SNAPSHOT_HINT,
+        }
+        if (includeDetails) value.actionables = []
+        return value
+      }
+    },
+  }
+}
+
+/**
+ * One-line prompt summary (≤400 chars). Empty string before the first
+ * diagnosis — the section then contributes nothing to the prompt.
+ */
+function promptSummaryLine(state) {
+  const snapshot = state.snapshot
+  if (snapshot === null || snapshot === undefined) return ''
+  const summary = normalizeSummary(snapshot.summary)
+  const ageMs = ageMsOf(snapshot.checkedAt)
+  const stale = isStale(state, ageMs)
+  const parts = [
+    `CLI Doctor（只读）：上次检查 ${describeAge(ageMs)}，${snapshot.mode} 模式${stale ? '（已过期）' : ''}`,
+    `工具 ${finiteOrZero(summary.toolCount)}（可更新 ${finiteOrZero(summary.updateCount)} / 建议 ${finiteOrZero(summary.recommendedCount)} / ` +
+      `需核验 ${finiteOrZero(summary.reviewCount)} / 待核验 ${finiteOrZero(summary.unknownCount)}）`,
+    `依赖 ${finiteOrZero(summary.depCount)}（冲突 ${finiteOrZero(summary.conflictCount)} / 待核验 ${finiteOrZero(summary.uncertainCount)}）`,
+  ]
+  if (finiteOrZero(summary.degradedCount) > 0) {
+    parts.push(`降级 ${finiteOrZero(summary.degradedCount)} 项（未联网核对的生态不计入结论）`)
+  } else if (state.lastDegraded !== null && state.lastDegraded !== undefined) {
+    parts.push('当前显示上一次完整结果，最近一次检查已降级')
+  }
+  const line = parts.join('；')
+  return line.length > PROMPT_SUMMARY_MAX_CHARS
+    ? `${line.slice(0, PROMPT_SUMMARY_MAX_CHARS - 1)}…`
+    : line
+}
+
+/**
+ * Probe/registration are optional: the services may be absent (older host or a
+ * minimal composition), in which case the plugin keeps working and reports the
+ * capability as false.
+ */
+function registerAgentSurface(ctx, state) {
+  if (typeof ctx.inject !== 'function') return
+  ctx.inject(['tools'], (toolsCtx) => {
+    toolsCtx.effect(() => {
+      try {
+        const dispose = toolsCtx.tools.register(createAgentToolDefinition(state))
+        state.toolRegistered = true
+        return () => {
+          state.toolRegistered = false
+          try { dispose() } catch { /* already unregistered */ }
+        }
+      } catch (error) {
+        state.toolRegistered = false
+        log(state.options, `agent tool registration failed: ${messageOf(error)}`)
+        return () => {}
+      }
+    }, 'cli-doctor: agent tool')
+  })
+
+  ctx.inject(['systemPrompt'], (promptCtx) => {
+    promptCtx.effect(() => {
+      try {
+        const dispose = promptCtx.systemPrompt.section({
+          name: PROMPT_SECTION_NAME,
+          order: PROMPT_SECTION_ORDER,
+          text: () => promptSummaryLine(state),
+        })
+        state.promptRegistered = true
+        return () => {
+          state.promptRegistered = false
+          try { dispose() } catch { /* already unregistered */ }
+        }
+      } catch (error) {
+        state.promptRegistered = false
+        log(state.options, `prompt summary registration failed: ${messageOf(error)}`)
+        return () => {}
+      }
+    }, 'cli-doctor: prompt summary')
+  })
+}
+
+/* -------------------------------------------------------------------------- */
 /* request handling                                                           */
 /* -------------------------------------------------------------------------- */
 
@@ -1381,7 +1754,13 @@ function dispatch(req, res, state) {
       ok: true,
       version: state.options.version,
       busy: state.inflight !== null,
-      capabilities: { snapshot: true, history: true, cancel: true },
+      capabilities: {
+        snapshot: true,
+        history: true,
+        cancel: true,
+        tool: state.toolRegistered === true,
+        prompt: state.promptRegistered === true,
+      },
       lastCheck: lastCheckOf(state),
     }, isHead(req))
     return
@@ -1523,6 +1902,8 @@ export function apply(ctx, config) {
     lastDegraded: null,
     inflight: null,
     persistSequence: 0,
+    toolRegistered: false,
+    promptRegistered: false,
   }
   loadState(state)
   const handler = (req, res) => { handleRequest(req, res, state) }
@@ -1538,4 +1919,39 @@ export function apply(ctx, config) {
       killCurrent(state)
     }
   }, 'cli-doctor: routes')
+
+  registerAgentSurface(ctx, state)
 }
+
+/* -------------------------------------------------------------------------- */
+/* optional Config schema (CONTRACT.md §v2.18)                                */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The loader can project a Config schema into the Plugins/Settings page, but
+ * `@deepseek-ai/schemastery` is an optional runtime dependency for this plugin:
+ * a `link:` install, an offline environment or a future loader may not provide
+ * it. The dynamic import therefore must never break plugin loading — when it
+ * fails, `Config` stays undefined and `resolveConfig` remains the only source
+ * of runtime defaults (schema defaults below intentionally mirror it).
+ *
+ * `Config` is a live ESM binding: the loader reads the exported value after
+ * this module finished evaluating (top-level await), so a failed import simply
+ * projects as "no schema" without failing activation.
+ */
+let Config
+try {
+  const z = (await import('@deepseek-ai/schemastery')).default
+  Config = z.object({
+    autoCheck: z.boolean().default(true),
+    staleAfterHours: z.number().default(DEFAULT_STALE_AFTER_HOURS),
+    keepHistory: z.number().default(DEFAULT_KEEP_HISTORY),
+    checkTimeoutMs: z.number().default(DEFAULT_CHECK_TIMEOUT_MS),
+    pypiIndex: z.string().default(''),
+    pipTimeoutMs: z.number().default(DEFAULT_PIP_TIMEOUT_MS),
+  })
+} catch {
+  Config = undefined
+}
+
+export { Config }

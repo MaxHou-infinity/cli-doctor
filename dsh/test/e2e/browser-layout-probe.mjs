@@ -94,7 +94,19 @@ chrome.stderr.on('data', (chunk) => { chromeStderr += chunk })
 
 function stopChrome() {
   try { chrome.kill('SIGKILL') } catch { /* already gone */ }
-  if (!keepChrome) rmSync(profileDir, { recursive: true, force: true })
+  if (keepChrome) return
+  // Chrome may still be flushing its profile when SIGKILL lands; retry the
+  // removal briefly instead of failing the whole stage on ENOTEMPTY.
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    try {
+      rmSync(profileDir, { recursive: true, force: true })
+      return
+    } catch (error) {
+      if (error && error.code === 'ENOENT') return
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150)
+    }
+  }
+  process.stderr.write(`warning: could not remove chrome profile ${profileDir}\n`)
 }
 
 async function devtoolsPort() {
@@ -325,7 +337,11 @@ try {
     const root = document.querySelector('[data-dsh-cli-doctor]');
     const buttons = root ? [...root.querySelectorAll('button')] : [];
     const byLabel = (needle) => buttons.some((el) => (el.getAttribute('aria-label') || '').includes(needle));
-    const cards = root ? [...root.querySelectorAll('[role="group"] button[aria-pressed]')] : [];
+    // v2.15 adds aria-pressed chips to the toolbar; the summary cards are the
+    // aria-pressed buttons outside the toolbar group.
+    const cards = root
+      ? [...root.querySelectorAll('[role="group"] button[aria-pressed]')].filter((el) => !el.closest('[data-dsh-cli-doctor-toolbar]'))
+      : [];
     const updateCard = cards.find((el) => (el.textContent || '').includes('有可用更新'));
     return {
       hasMarkdownCopy: byLabel('复制 Markdown'),
@@ -345,6 +361,7 @@ try {
     const filtered = await evaluate(`(() => {
       const root = document.querySelector('[data-dsh-cli-doctor]');
       const card = [...root.querySelectorAll('[role="group"] button[aria-pressed]')]
+        .filter((el) => !el.closest('[data-dsh-cli-doctor-toolbar]'))
         .find((el) => (el.textContent || '').includes('有可用更新'));
       card.click();
       return true;
@@ -356,7 +373,8 @@ try {
     const filteredState = await evaluate(`(() => {
       const root = document.querySelector('[data-dsh-cli-doctor]');
       const body = document.querySelector('[data-dsh-cli-doctor-scroll]');
-      const cards = [...root.querySelectorAll('[role="group"] button[aria-pressed]')];
+      const cards = [...root.querySelectorAll('[role="group"] button[aria-pressed]')]
+        .filter((el) => !el.closest('[data-dsh-cli-doctor-toolbar]'));
       const active = cards.find((el) => (el.textContent || '').includes('有可用更新'));
       const clear = [...root.querySelectorAll('button')].find((el) => (el.textContent || '').includes('清除筛选'));
       return {
