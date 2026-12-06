@@ -2,6 +2,30 @@
 
 从 0.2.0 起，Agent Skill、CLI 和 Codex 侧栏插件采用同一版本号，分别记录在 `SKILL.md`、`package.json` 和 `plugin.json` 中。DSH 侧栏插件（`dsh/`）同样按仓库统一版本号发布。
 
+## 未发布（M1–M4）
+
+本批为 DSH 侧栏插件的诊断可信度与运行时分发改进；版本号**不**在本批 bump（保持 0.3.0，0.4.0 在下一批统一升级）。CLI 与 Codex 侧栏插件的行为随上游共享检查器同步改善，版本记录同此段。
+
+- **降级可见性（M1）**：Host 新增纯函数 `degradeReport(report)`，把「未联网核对」显式暴露为
+  `degraded:[{manager,reason,detail}]` 与 `degradedCount`（`latest-unchecked` / `dependency-unchecked` /
+  `empty-coverage` / `skipped`），出现在 `/snapshot`、`/health.lastCheck`、`/status.lastCheck`、
+  `/history[].summary` 与 `POST /check`；**降级 run 不再覆盖健康快照**（保留上一份完整结果并记
+  `degradedRun`/`lastDegraded`，仍照常写入历史、重启可恢复）；`/status.running` 新增
+  `phase`/`stage`（由检查器 stderr 标记推导，不伪造百分比）。面板新增降级条、受影响生态分块标记、
+  依赖风险区「不含未核对生态」标注、`degradedRun` 顶部提示；Markdown 导出补齐「降级项」明细。
+- **快速失败与配置（M2）**：上游共享 `bin/check.js`（Skill / CLI / Codex / DSH 四端）在 pip outdated
+  前做 ≤8 s 索引可达性预检，不可达时跳过两次长超时尝试并写入
+  `skipped`（「<生态>: <原因>，未核对最新版本」）；pip 单次超时改为可配置
+  `CLICHR_PIP_TIMEOUT_MS`（默认 90000 ms）。实测不可达索引从 626 s 降到 19 s，正常路径 20 s。
+  插件侧新增 `pypiIndex`（追加 `--pypi-index`）与 `pipTimeoutMs`（默认 90000）配置键。
+- **展示元数据（M4）**：`package.json` 增加 `exports["./locale/*.json"]`、`exports["./icon"]` 与
+  `files: locale`；新增 `locale/zh.json`、`locale/en.json`（`meta.title`/`meta.description`，与只读、
+  缓存、过期自动检查、可取消、复制报告、汇总卡筛选等实际能力一致）与 `icon.svg`，供 Plugins 页读取。
+- **工程**：e2e 在 DSH **0.2.2-rc.5**（desktop 与 PATH 均 rc.5）上全量重跑；`lib/client.js` 的
+  sha256 写成 `build-repro.sh` 的默认 `EXPECTED_CLIENT_SHA256`（消除 artifact-identity unverified）；
+  `bin/` 纳入「共享评审」护栏（根 npm test + Codex smoke + dsh/bin parity 全绿并打印 diff stat）；
+  新增 `npm pack --dry-run` 打包清单断言与 v2.11 元数据断言；目录收录只做只读核对并产出 PR 草稿。
+
 ## 0.3.0
 
 DSH 侧栏插件（`dsh/`）升级到工程契约 v2：从"一次性报告页"升级为"常驻诊断中枢"。CLI 与 Codex 侧栏插件的行为不变，仅随仓库统一版本号。

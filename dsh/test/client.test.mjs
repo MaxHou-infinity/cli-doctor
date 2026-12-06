@@ -358,12 +358,23 @@ function healthPayload(overrides = {}) {
 }
 
 /** A `/snapshot` envelope for a cached report. */
-function snapshotPayload(report, { ageMs = 0, ttlMs = 12 * 60 * 60 * 1000, autoCheck = true, checkedAt, mode = 'full', busy = false } = {}) {
+function snapshotPayload(report, {
+  ageMs = 0,
+  ttlMs = 12 * 60 * 60 * 1000,
+  autoCheck = true,
+  checkedAt,
+  mode = 'full',
+  busy = false,
+  degraded = [],
+  degradedCount = null,
+  degradedRun = null,
+} = {}) {
   const timestamp = checkedAt || new Date().toISOString();
   return {
     ok: true,
     busy,
     cache: { ttlMs, autoCheck },
+    degradedRun,
     snapshot: report
       ? {
         checkedAt: timestamp,
@@ -371,7 +382,10 @@ function snapshotPayload(report, { ageMs = 0, ttlMs = 12 * 60 * 60 * 1000, autoC
         elapsedMs: 12345,
         ageMs,
         stale: ageMs > ttlMs,
-        summary: {},
+        summary: {
+          degraded,
+          degradedCount: degradedCount === null ? degraded.length : degradedCount,
+        },
         report,
       }
       : null,
@@ -379,8 +393,18 @@ function snapshotPayload(report, { ageMs = 0, ttlMs = 12 * 60 * 60 * 1000, autoC
 }
 
 /** A `/check` success envelope. */
-function checkPayload(report = sampleReport(), { mode = 'full', elapsedMs = 12345, cache = 'fresh', shared = false } = {}) {
-  return { ok: true, report, checkedAt: new Date().toISOString(), mode, elapsedMs, cache, shared };
+function checkPayload(report = sampleReport(), { mode = 'full', elapsedMs = 12345, cache = 'fresh', shared = false, degraded = [], degradedCount = null } = {}) {
+  return {
+    ok: true,
+    report,
+    checkedAt: new Date().toISOString(),
+    mode,
+    elapsedMs,
+    cache,
+    shared,
+    degraded,
+    degradedCount: degradedCount === null ? degraded.length : degradedCount,
+  };
 }
 
 /** Route table for the common "fresh cached snapshot" host. */
@@ -403,6 +427,53 @@ function freshHostRoute(checkAnswer = () => jsonResponse(checkPayload()), { auto
     if (url.includes('/status')) return jsonResponse({ ok: true, busy: false, running: null, lastCheck: null, cache: { ttlMs: 43200000 } });
     throw new Error(`unexpected request: ${url}`);
   };
+}
+
+/** A report from a degraded run: python latest was not checked, one ecosystem missing. */
+function degradedReport() {
+  return {
+    generated_at: '2026-12-05T08:00:00.000Z',
+    scope: '降级范围',
+    elapsed_ms: 626000,
+    skipped: [],
+    managers: {
+      homebrew: {
+        tools: [
+          {
+            name: 'ripgrep', current: '14.1.0', latest: '14.2.0', outdated: true, upgrade_cmd: 'brew upgrade ripgrep',
+            impact: { checked: true, scope: 'Homebrew 依赖', dependents: [], conflicts: [], uncertain: [], indirect: [] },
+          },
+        ],
+        deps: [
+          {
+            name: 'ca-certificates', current: '2026-08-13', latest: '2026-09-25',
+            impact: { checked: true, scope: 'Homebrew 依赖', dependents: [], conflicts: [], uncertain: [], indirect: [] },
+          },
+        ],
+      },
+      python_pip: {
+        tools: [
+          {
+            name: 'requests', current: '2.34.2', latest: null, outdated: null,
+            impact: { checked: true, scope: '当前 Python 环境', dependents: [], conflicts: [], uncertain: [], indirect: [] },
+          },
+        ],
+        deps: [],
+      },
+    },
+  };
+}
+
+/** The degraded entries a Host reports for {@link degradedReport}. */
+function degradedEntries() {
+  return [
+    {
+      manager: 'python_pip',
+      reason: 'latest-unchecked',
+      detail: '主源与镜像均超时：https://pypi.tuna.tsinghua.edu.cn/simple',
+    },
+    { manager: 'npm_global', reason: 'empty-coverage', detail: '' },
+  ];
 }
 
 /* ------------------------------------------------------------ bundle shell -- */
@@ -2425,4 +2496,447 @@ test('panel: dependency risk stays global while the tool list is filtered', asyn
   } finally {
     await panel.cleanup();
   }
+});
+
+/* ------------------------------------------------ degraded visibility (v2.9) -- */
+
+test('view.normalizeDegraded: tolerates malformed entries and deduplicates', () => {
+  assert.deepEqual(view.normalizeDegraded(null), []);
+  assert.deepEqual(view.normalizeDegraded(undefined), []);
+  assert.deepEqual(view.normalizeDegraded('nope'), []);
+  assert.deepEqual(view.normalizeDegraded({ manager: 'python_pip' }), []);
+
+  const stringEntry = view.normalizeDegraded(['Python/pip: 索引不可达，未核对最新版本']);
+  assert.equal(stringEntry.length, 1);
+  assert.equal(stringEntry[0].reason, 'skipped');
+  assert.equal(stringEntry[0].reasonLabel, '跳过检查');
+  assert.equal(stringEntry[0].detail, 'Python/pip: 索引不可达，未核对最新版本');
+
+  const entries = view.normalizeDegraded([
+    null,
+    42,
+    { manager: 'python_pip', reason: 'latest-unchecked', detail: '主源与镜像均超时' },
+    { manager: 'python_pip', reason: 'latest-unchecked', detail: '主源与镜像均超时' },
+    { manager: 'python_pip', reason: 'weird-reason' },
+    {},
+  ]);
+  assert.equal(entries.length, 3);
+  assert.deepEqual(entries[0], {
+    manager: 'python_pip',
+    reason: 'latest-unchecked',
+    reasonLabel: '未联网核对最新版本',
+    detail: '主源与镜像均超时',
+  });
+  assert.equal(entries[1].reasonLabel, 'weird-reason', 'unknown reason codes are shown verbatim');
+  assert.equal(entries[2].reasonLabel, '未完成核对', 'torn entries degrade to a readable label');
+});
+
+test('view.degradedManagerLabel / degradedManagerMatches: tolerant ecosystem aliases', () => {
+  assert.equal(view.degradedManagerLabel('python_pip'), 'Python / pip');
+  assert.equal(view.degradedManagerLabel('Python/pip'), 'Python / pip');
+  assert.equal(view.degradedManagerLabel('npm_global'), 'npm 全局');
+  assert.equal(view.degradedManagerLabel('npm 全局'), 'npm 全局');
+  assert.equal(view.degradedManagerLabel('unknown'), '未知生态');
+  assert.equal(view.degradedManagerLabel(null), '未知生态');
+
+  assert.equal(view.degradedManagerMatches('python_pip', 'python_pip'), true);
+  assert.equal(view.degradedManagerMatches('Python/pip', 'python_pip'), true);
+  assert.equal(view.degradedManagerMatches('python_pip', 'homebrew'), false);
+  assert.equal(view.degradedManagerMatches(null, 'python_pip'), false);
+  assert.equal(view.degradedManagerMatches('brew', 'homebrew'), true);
+});
+
+test('view.degradedBannerEntries: merges skipped lines without duplicating Host entries', () => {
+  const report = {
+    ...degradedReport(),
+    skipped: ['Python/pip: 索引不可达，未核对最新版本', 'winget（当前系统不适用）'],
+  };
+  const hostDegraded = [{ manager: 'python_pip', reason: 'latest-unchecked', detail: '主源与镜像均超时' }];
+  const entries = view.degradedBannerEntries(report, hostDegraded);
+  assert.equal(entries.length, 3, 'host entry + two skipped lines surface in the banner');
+  assert.deepEqual(entries.map((entry) => entry.reason), ['latest-unchecked', 'skipped', 'skipped']);
+
+  // A Host `skipped` entry that already describes the report line must not be
+  // duplicated by the client-side skipped merge.
+  const alreadyCovered = [
+    { manager: 'python_pip', reason: 'latest-unchecked', detail: '主源与镜像均超时' },
+    { manager: 'Python/pip', reason: 'skipped', detail: 'Python/pip: 索引不可达，未核对最新版本' },
+  ];
+  const deduped = view.degradedBannerEntries(report, alreadyCovered);
+  assert.equal(deduped.filter((entry) => entry.detail.includes('索引不可达')).length, 1);
+
+  // The skeleton `report.degraded` is used when the response omits it.
+  const withReportDegraded = { ...report, degraded: hostDegraded };
+  assert.equal(view.degradedBannerEntries(withReportDegraded, null).length, 3);
+});
+
+test('view.normalizeDegradedRun: normalizes the snapshot protection notice', () => {
+  assert.equal(view.normalizeDegradedRun(null), null);
+  assert.equal(view.normalizeDegradedRun('nope'), null);
+  assert.equal(view.normalizeDegradedRun([]), null);
+  assert.equal(view.normalizeDegradedRun({}), null);
+  const run = view.normalizeDegradedRun({
+    checkedAt: '2026-12-05T08:00:00.000Z',
+    mode: 'full',
+    elapsedMs: 626000,
+    degraded: [{ manager: 'python_pip', reason: 'latest-unchecked' }],
+  });
+  assert.equal(run.checkedAt, '2026-12-05T08:00:00.000Z');
+  assert.equal(run.mode, 'full');
+  assert.equal(run.elapsedMs, 626000);
+  assert.equal(run.degraded.length, 1);
+  assert.equal(run.degraded[0].reasonLabel, '未联网核对最新版本');
+});
+
+test('view.degradedEntriesForBlock: only the affected ecosystem is marked', () => {
+  const entries = view.degradedBannerEntries(degradedReport(), degradedEntries());
+  assert.equal(view.degradedEntriesForBlock(entries, { key: 'python_pip' }).length, 1);
+  assert.equal(view.degradedEntriesForBlock(entries, { key: 'npm_global' }).length, 1);
+  assert.equal(view.degradedEntriesForBlock(entries, { key: 'homebrew' }).length, 0);
+  assert.deepEqual(view.degradedEntriesForBlock(null, { key: 'python_pip' }), []);
+});
+
+test('api.checkStatus / fetchSnapshot: lift the degraded metadata off the Host response', async () => {
+  const check = await api.checkStatus({
+    fetch: async () => jsonResponse({
+      ok: true,
+      report: { managers: {} },
+      degraded: [{ manager: 'python_pip', reason: 'latest-unchecked' }],
+      degradedCount: 1,
+    }),
+  });
+  assert.equal(check.degraded.length, 1);
+  assert.equal(check.degraded[0].manager, 'python_pip');
+  assert.equal(check.degradedCount, 1);
+
+  const plain = await api.checkStatus({ fetch: async () => jsonResponse({ ok: true, report: { managers: {} } }) });
+  assert.deepEqual(plain.degraded, []);
+  assert.equal(plain.degradedCount, null);
+
+  const snapshot = await api.fetchSnapshot({
+    fetch: async () => jsonResponse({
+      ok: true,
+      busy: false,
+      cache: { ttlMs: 43200000, autoCheck: true },
+      snapshot: {
+        checkedAt: '2026-12-05T08:00:00.000Z',
+        mode: 'full',
+        elapsedMs: 1,
+        ageMs: 0,
+        stale: false,
+        summary: { degraded: [{ manager: 'python_pip', reason: 'latest-unchecked' }], degradedCount: 1 },
+        report: { managers: {} },
+      },
+      degradedRun: { checkedAt: '2026-12-05T09:00:00.000Z', degraded: [{ manager: 'python_pip', reason: 'latest-unchecked' }] },
+    }),
+  });
+  assert.equal(snapshot.snapshot.summary.degradedCount, 1);
+  assert.equal(snapshot.snapshot.summary.degraded.length, 1);
+  assert.equal(snapshot.degradedRun.checkedAt, '2026-12-05T09:00:00.000Z');
+
+  const torn = await api.fetchSnapshot({
+    fetch: async () => jsonResponse({
+      ok: true,
+      busy: false,
+      snapshot: { checkedAt: 'x', mode: 'full', elapsedMs: 1, ageMs: 0, stale: false, summary: {}, report: {} },
+      degradedRun: 'nope',
+    }),
+  });
+  assert.equal(torn.degradedRun, null);
+});
+
+test('store: snapshot restore carries degraded/degradedCount/degradedRun and reset clears them', async () => {
+  const fetchStub = installFetch((url) => {
+    if (url.includes('/health')) return jsonResponse(healthPayload());
+    if (url.includes('/snapshot')) {
+      return jsonResponse(snapshotPayload(degradedReport(), {
+        degraded: degradedEntries(),
+        degradedCount: 2,
+        degradedRun: { checkedAt: '2026-12-05T10:00:00.000Z', degraded: [{ manager: 'python_pip', reason: 'latest-unchecked' }] },
+      }));
+    }
+    throw new Error(`unexpected request: ${url}`);
+  });
+  try {
+    clientStore.resetStore();
+    await clientStore.bootstrap();
+    const state = clientStore.getState();
+    assert.equal(state.phase, 'done');
+    assert.equal(state.degraded.length, 2);
+    assert.equal(state.degradedCount, 2);
+    assert.equal(state.degradedRun.checkedAt, '2026-12-05T10:00:00.000Z');
+    assert.equal(state.degradedRun.degraded.length, 1);
+  } finally {
+    clientStore.resetStore();
+    fetchStub.restore();
+  }
+  assert.deepEqual(clientStore.getState().degraded, []);
+  assert.equal(clientStore.getState().degradedCount, 0);
+  assert.equal(clientStore.getState().degradedRun, null);
+});
+
+test('store: a completed run carries its own degraded metadata and clears degradedRun', async () => {
+  let checkCalled = false;
+  const fetchStub = installFetch((url) => {
+    if (url.includes('/health')) return jsonResponse(healthPayload());
+    if (url.includes('/snapshot')) {
+      return jsonResponse(snapshotPayload(sampleReport(), {
+        degradedRun: { checkedAt: '2026-12-05T10:00:00.000Z', degraded: [{ manager: 'python_pip', reason: 'latest-unchecked' }] },
+      }));
+    }
+    if (url.includes('/check')) {
+      checkCalled = true;
+      return jsonResponse(checkPayload(degradedReport(), {
+        degraded: degradedEntries(),
+        degradedCount: 2,
+      }));
+    }
+    throw new Error(`unexpected request: ${url}`);
+  });
+  try {
+    clientStore.resetStore();
+    await clientStore.bootstrap();
+    assert.ok(clientStore.getState().degradedRun, 'the protected snapshot notice is loaded first');
+    await clientStore.runCheck();
+    assert.equal(checkCalled, true);
+    const state = clientStore.getState();
+    assert.equal(state.phase, 'done');
+    assert.equal(state.degradedCount, 2);
+    assert.equal(state.degraded.length, 2);
+    assert.equal(state.degradedRun, null, 'a fresh run replaces the degradedRun notice');
+  } finally {
+    clientStore.resetStore();
+    fetchStub.restore();
+  }
+});
+
+test('store: malformed degraded fields degrade to empty instead of throwing', async () => {
+  const fetchStub = installFetch((url) => {
+    if (url.includes('/health')) return jsonResponse(healthPayload());
+    if (url.includes('/snapshot')) {
+      const payload = snapshotPayload(degradedReport());
+      payload.snapshot.summary = { degraded: 'nope', degradedCount: 'many' };
+      payload.degradedRun = 42;
+      return jsonResponse(payload);
+    }
+    throw new Error(`unexpected request: ${url}`);
+  });
+  try {
+    clientStore.resetStore();
+    await clientStore.bootstrap();
+    const state = clientStore.getState();
+    assert.equal(state.phase, 'done');
+    assert.deepEqual(state.degraded, []);
+    assert.equal(state.degradedCount, 0);
+    assert.equal(state.degradedRun, null);
+  } finally {
+    clientStore.resetStore();
+    fetchStub.restore();
+  }
+});
+
+test('panel: renders the degraded banner with ecosystems, reasons and the caveat', async () => {
+  const panel = await mountPanel(snapshotRoute(degradedReport(), {
+    degraded: degradedEntries(),
+    degradedCount: 2,
+  }));
+  try {
+    await settle();
+    const banner = panel.container.querySelector('[data-dsh-cli-doctor-degraded]');
+    assert.ok(banner, 'a degraded run must render a banner in the summary area');
+    const text = banner.textContent;
+    assert.match(text, /降级提示：本次检查有 2 项核对未完成/);
+    assert.match(text, /该生态未联网核对，不计入冲突\/待核验结论/);
+    assert.match(text, /Python \/ pip：未联网核对最新版本（主源与镜像均超时：https:\/\/pypi\.tuna\.tsinghua\.edu\.cn\/simple）/);
+    assert.match(text, /npm 全局：未发现工具或依赖/);
+    assert.equal(summaryValue(panel.container, '已发现工具'), '2', 'summary counters stay global');
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('panel: no degraded banner when degradedCount is zero', async () => {
+  const panel = await mountPanel(snapshotRoute(sampleReport()));
+  try {
+    await settle();
+    assert.equal(panel.container.querySelector('[data-dsh-cli-doctor-degraded]'), null);
+    assert.equal(panel.container.textContent.includes('降级提示'), false);
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('panel: only the affected ecosystem block shows the degraded mark', async () => {
+  const panel = await mountPanel(snapshotRoute(degradedReport(), {
+    degraded: [{ manager: 'python_pip', reason: 'latest-unchecked', detail: '主源与镜像均超时' }],
+    degradedCount: 1,
+  }));
+  try {
+    await settle();
+    const pythonMark = panel.container.querySelector('[data-dsh-cli-doctor-degraded-block="python_pip"]');
+    assert.ok(pythonMark, 'the python block must be marked');
+    assert.match(pythonMark.textContent, /降级 · 1 项未核对/);
+    assert.equal(panel.container.querySelector('[data-dsh-cli-doctor-degraded-block="homebrew"]'), null);
+    const homebrewHeading = [...panel.container.querySelectorAll('h3')].find((element) => element.textContent === 'Homebrew');
+    assert.ok(homebrewHeading, 'the unaffected ecosystem still renders');
+    assert.equal(homebrewHeading.parentElement.textContent.includes('降级'), false);
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('panel: the dependency-risk area says it excludes unchecked ecosystems', async () => {
+  const panel = await mountPanel(snapshotRoute(degradedReport(), {
+    degraded: degradedEntries(),
+    degradedCount: 2,
+  }));
+  try {
+    await settle();
+    const annot = panel.container.querySelector('[data-dsh-cli-doctor-degraded-risk]');
+    assert.ok(annot, 'a degraded run must annotate the dependency-risk numbers');
+    assert.match(annot.textContent, /不含未核对生态/);
+  } finally {
+    await panel.cleanup();
+  }
+  const clean = await mountPanel(snapshotRoute(sampleReport()));
+  try {
+    await settle();
+    assert.equal(clean.container.querySelector('[data-dsh-cli-doctor-degraded-risk]'), null);
+  } finally {
+    await clean.cleanup();
+  }
+});
+
+test('panel: degradedRun surfaces the snapshot-protection notice without claiming the report is degraded', async () => {
+  const panel = await mountPanel(snapshotRoute(sampleReport(), {
+    degradedRun: {
+      checkedAt: new Date(Date.now() - 3 * 60 * 1000).toISOString(),
+      degraded: [{ manager: 'python_pip', reason: 'latest-unchecked' }],
+    },
+  }));
+  try {
+    await settle();
+    const notice = panel.container.querySelector('[data-dsh-cli-doctor-degraded-run]');
+    assert.ok(notice, 'a protected snapshot must explain why it is shown');
+    assert.match(notice.textContent, /最近一次检查已降级，当前显示的是上一次完整结果/);
+    assert.match(notice.textContent, /3 分钟前/);
+    assert.equal(panel.container.querySelector('[data-dsh-cli-doctor-degraded]'), null, 'the displayed report is not degraded');
+    assert.ok(panel.container.textContent.includes('ripgrep'), 'the previous complete report is visible');
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('panel: skipped lines stay visible and are not duplicated inside the banner', async () => {
+  const report = { ...degradedReport(), skipped: ['Python/pip: 索引不可达，未核对最新版本', 'winget（当前系统不适用）'] };
+  const panel = await mountPanel(snapshotRoute(report, {
+    degraded: [{ manager: 'python_pip', reason: 'latest-unchecked', detail: '主源与镜像均超时' }],
+    degradedCount: 1,
+  }));
+  try {
+    await settle();
+    const text = panel.container.textContent;
+    assert.match(text, /未检查：Python\/pip: 索引不可达，未核对最新版本；winget（当前系统不适用）/);
+    const banner = panel.container.querySelector('[data-dsh-cli-doctor-degraded]');
+    const items = [...banner.querySelectorAll('li')];
+    assert.equal(items.length, 3, 'host entry + both skipped lines appear once each in the banner');
+    assert.equal(text.split('winget（当前系统不适用）').length - 1, 2, 'skipped line + banner entry, not a third copy');
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('panel: a run whose response is degraded renders the banner after completion', async () => {
+  const panel = await mountPanel(freshHostRoute(
+    () => jsonResponse(checkPayload(degradedReport(), { degraded: degradedEntries(), degradedCount: 2 })),
+    { autoCheck: false },
+  ));
+  try {
+    await settle();
+    assert.equal(panel.container.querySelector('[data-dsh-cli-doctor-degraded]'), null);
+    await act(async () => {
+      buttonByText(panel.container, '一键诊断当前状态').click();
+    });
+    await settle();
+    const banner = panel.container.querySelector('[data-dsh-cli-doctor-degraded]');
+    assert.ok(banner, 'a degraded run result must be announced');
+    assert.match(banner.textContent, /降级提示：本次检查有 2 项核对未完成/);
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('panel: malformed degraded payloads never crash the panel', async () => {
+  const route = (url) => {
+    if (url.includes('/health')) return jsonResponse(healthPayload());
+    if (url.includes('/snapshot')) {
+      return jsonResponse({
+        ok: true,
+        busy: false,
+        cache: { ttlMs: 43200000, autoCheck: false },
+        degradedRun: 42,
+        snapshot: {
+          checkedAt: new Date().toISOString(),
+          mode: 'full',
+          elapsedMs: 1,
+          ageMs: 0,
+          stale: false,
+          summary: { degraded: 'nope', degradedCount: 'many' },
+          report: degradedReport(),
+        },
+      });
+    }
+    throw new Error(`unexpected request: ${url}`);
+  };
+  const panel = await mountPanel(route);
+  try {
+    await settle();
+    assert.ok(panel.container.textContent.includes('requests'), 'the report still renders');
+    assert.equal(panel.container.querySelector('[data-dsh-cli-doctor-degraded]'), null);
+    assert.equal(panel.container.querySelector('[data-dsh-cli-doctor-degraded-run]'), null);
+    assert.equal(panel.container.querySelector('[data-dsh-cli-doctor-degraded-risk]'), null);
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('panel: torn degraded entries still produce a readable banner', async () => {
+  const panel = await mountPanel(snapshotRoute(degradedReport(), {
+    degraded: [{}, 'nope', 42, { manager: null, reason: null }],
+    degradedCount: 3,
+  }));
+  try {
+    await settle();
+    const banner = panel.container.querySelector('[data-dsh-cli-doctor-degraded]');
+    assert.ok(banner, 'even torn entries keep the banner honest');
+    assert.match(banner.textContent, /降级提示：本次检查有 3 项核对未完成/);
+    assert.match(banner.textContent, /未知生态/);
+    assert.match(banner.textContent, /未完成核对/);
+  } finally {
+    await panel.cleanup();
+  }
+});
+
+test('report.buildMarkdownReport: includes the Host degraded paragraph', () => {
+  const markdown = clientReport.buildMarkdownReport(degradedReport(), {
+    pluginVersion: '0.4.0',
+    checkedAt: '2026-12-05T08:10:26.000Z',
+    mode: 'full',
+    stale: false,
+    degraded: degradedEntries(),
+    now: Date.parse('2026-12-05T08:20:00.000Z'),
+  });
+  assert.ok(markdown.includes('- 降级项：2（Python / pip、npm 全局）'));
+  assert.ok(markdown.includes('### 降级项（2）'));
+  assert.ok(markdown.includes('- Python / pip：未联网核对最新版本 — 主源与镜像均超时：https://pypi.tuna.tsinghua.edu.cn/simple'));
+  assert.ok(markdown.includes('- npm 全局：未发现工具或依赖'));
+  assert.ok(markdown.includes('该生态未联网核对，不计入依赖冲突/待核验结论'));
+
+  // Fallback: the skeleton report.degraded still works when meta omits it.
+  const reportWithDegraded = { ...degradedReport(), degraded: degradedEntries() };
+  const fallback = clientReport.buildMarkdownReport(reportWithDegraded, { pluginVersion: '0.4.0' });
+  assert.ok(fallback.includes('### 降级项（2）'));
+
+  // JSON export stays untouched by the degraded metadata.
+  assert.deepEqual(JSON.parse(clientReport.buildJsonReport(degradedReport())), degradedReport());
 });

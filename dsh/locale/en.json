@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "CLI Doctor",
+    "description": "Read-only audit of the local CLI toolchain (Homebrew, npm global, pip, Rust/Bun/uv and self-updating tools): lists installed versions, flags available updates and dependency impact, caches the result locally and rechecks when stale, can be cancelled, and copies a report for AI in one click. It reports only and never runs an upgrade."
+  }
+}

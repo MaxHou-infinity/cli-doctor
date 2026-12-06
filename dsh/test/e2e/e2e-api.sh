@@ -3,7 +3,7 @@
 #
 #   bash dsh/test/e2e/e2e-api.sh [--fresh] [--no-check] [--port N]
 #
-# Updated for CONTRACT v2 (2026-11-06):
+# Updated for CONTRACT v2 (2026-11-06) and v2.9/v2.10 (2026-12-06):
 #   * a plugin-added run never answers 409: overlapping POSTs attach the same
 #     run and both settle with the same `checkedAt` (one child spawn);
 #   * `GET /snapshot[?full=1]`, `GET /status`, `GET /history`, `POST /check/cancel`;
@@ -11,6 +11,13 @@
 #   * `force=0` serves a fresh cached snapshot (`cache:'hit'`), default reruns;
 #   * state survives a Host restart through `<dataDir>/state.json`, a corrupt
 #     file is ignored, and a failed write never changes a response;
+#   * M1 (v2.9): every summary/lastCheck carries `degraded`/`degradedCount`; a
+#     degraded run never overwrites a healthy snapshot (`/snapshot.degradedRun`,
+#     history still records it); `/status.running` exposes `phase`/`stage` from
+#     the checker's own stderr markers;
+#   * M2 (v2.10): `pypiIndex`/`pipTimeoutMs` reach the child argv/env, and the
+#     vendored checker fails fast (<= 90 s) on an unreachable pip index while
+#     recording the `skipped` reason;
 #   * the v1 fence / 405 / 404 / boot-manifest assertions are all kept.
 #
 # Two servers are booted so the matrix stays fast and deterministic:
@@ -201,7 +208,7 @@ cat >"$FAKE_REPORT" <<'JSON'
   "generated_at": "2026-11-06T00:00:00.000Z",
   "scope": "本机 CLI 工具与依赖包版本现状（只读检查）",
   "elapsed_ms": 1234,
-  "skipped": ["brew services"],
+  "skipped": [],
   "managers": {
     "homebrew": {
       "tools": [
@@ -213,46 +220,169 @@ cat >"$FAKE_REPORT" <<'JSON'
         { "name": "stub-dep-b", "current": "2.0.0", "latest": "2.1.0", "outdated": null, "impact": { "checked": true, "dependents": [], "indirect": [], "conflicts": [], "uncertain": [{ "name": "stub-tool-a" }] } }
       ]
     },
-    "npm_global": { "tools": [], "deps": [] },
-    "python_pip": { "tools": [], "deps": [] },
-    "rust_bun_uv": { "tools": [], "deps": [] },
-    "self_updating": { "tools": [], "deps": [] }
+    "npm_global": {
+      "tools": [
+        { "name": "stub-npm-tool", "current": "1.0.0", "latest": "1.1.0", "outdated": true }
+      ],
+      "deps": []
+    },
+    "python_pip": {
+      "tools": [
+        { "name": "stub-pip-tool", "current": "2.0.0", "latest": "2.1.0", "outdated": true }
+      ],
+      "deps": []
+    },
+    "rust_bun_uv": {
+      "tools": [
+        { "name": "stub-uv", "current": "0.4.0", "latest": "0.5.0", "outdated": true }
+      ],
+      "deps": []
+    },
+    "self_updating": {
+      "tools": [
+        { "name": "stub-self", "current": "1.0.0", "latest": "2.0.0", "outdated": true }
+      ],
+      "deps": []
+    }
+  }
+}
+JSON
+
+HEALTHY_REPORT_BACKUP="$LOGDIR/report-healthy.backup.json"
+DEGRADED_REPORT="$LOGDIR/report-degraded.json"
+STAGE_FILE="$LOGDIR/stub-stages.txt"
+: >"$STAGE_FILE"
+cp "$FAKE_REPORT" "$HEALTHY_REPORT_BACKUP"
+
+# M1 degraded fixture: python_pip reports no latest comparison and no dependency
+# check while its skipped reason explains the unreachable index. degradeReport()
+# therefore yields exactly three entries: latest-unchecked, dependency-unchecked
+# and skipped. The other managers keep one healthy tool each so no incidental
+# `empty-coverage` entries appear.
+cat >"$DEGRADED_REPORT" <<'JSON'
+{
+  "generated_at": "2026-12-06T00:00:00.000Z",
+  "scope": "本机 CLI 工具与依赖包版本现状（只读检查）",
+  "elapsed_ms": 19000,
+  "skipped": ["Python/pip: 索引不可达（http://127.0.0.1:9/simple），未核对最新版本"],
+  "managers": {
+    "homebrew": {
+      "tools": [
+        { "name": "stub-tool-a", "current": "1.0.0", "latest": "2.0.0", "outdated": true, "upgrade_cmd": "brew upgrade stub-tool-a", "impact": { "checked": true, "dependents": [], "indirect": [], "conflicts": [], "uncertain": [] } }
+      ],
+      "deps": []
+    },
+    "npm_global": {
+      "tools": [
+        { "name": "stub-npm-tool", "current": "1.0.0", "latest": "1.1.0", "outdated": true }
+      ],
+      "deps": []
+    },
+    "python_pip": {
+      "latest_checked": false,
+      "dependency_checked": false,
+      "mirror_used": "https://pypi.tuna.tsinghua.edu.cn/simple",
+      "tools": [],
+      "deps": []
+    },
+    "rust_bun_uv": {
+      "tools": [
+        { "name": "stub-uv", "current": "0.4.0", "latest": "0.5.0", "outdated": true }
+      ],
+      "deps": []
+    },
+    "self_updating": {
+      "tools": [
+        { "name": "stub-self", "current": "1.0.0", "latest": "2.0.0", "outdated": true }
+      ],
+      "deps": []
+    }
   }
 }
 JSON
 
 cat >"$CONTRACT_STUB" <<'EOF'
 'use strict'
+// Contract stub: reads its canned report/delay/stage markers from files so a
+// test can swap behaviour without restarting the Host. Emits the same stderr
+// marker lines the real checker emits, so /status.phase and /status.stage can
+// be asserted deterministically.
 const fs = require('node:fs')
 const argv = process.argv.slice(2)
-const envKeys = ['HOMEBREW_NO_AUTO_UPDATE', 'HOMEBREW_NO_ANALYTICS', 'PIP_DISABLE_PIP_VERSION_CHECK', 'NO_COLOR']
-let delay = 1200
-try {
-  const raw = fs.readFileSync(process.env.E2E_DELAY_FILE, 'utf8').trim()
-  const parsed = Number(raw)
-  if (Number.isFinite(parsed) && parsed >= 0) delay = parsed
-} catch { /* default delay */ }
+const envKeys = [
+  'HOMEBREW_NO_AUTO_UPDATE',
+  'HOMEBREW_NO_ANALYTICS',
+  'PIP_DISABLE_PIP_VERSION_CHECK',
+  'NO_COLOR',
+  'CLICHR_PIP_TIMEOUT_MS',
+]
+function readDelay() {
+  try {
+    const parsed = Number(fs.readFileSync(process.env.E2E_DELAY_FILE, 'utf8').trim())
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed
+  } catch { /* default delay */ }
+  return 1200
+}
+function readStageLines() {
+  try {
+    return fs.readFileSync(process.env.E2E_STAGE_FILE, 'utf8')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+  } catch { return [] }
+}
+const delay = readDelay()
+const stageLines = readStageLines()
 if (typeof process.env.E2E_SPAWN_LOG === 'string' && process.env.E2E_SPAWN_LOG) {
   fs.appendFileSync(process.env.E2E_SPAWN_LOG, JSON.stringify({
     pid: process.pid,
     argv,
     env: Object.fromEntries(envKeys.map((key) => [key, process.env[key] ?? null])),
+    stageLines,
     at: Date.now(),
   }) + '\n')
 }
 const report = fs.readFileSync(process.env.E2E_FAKE_REPORT, 'utf8')
-setTimeout(() => {
-  process.stdout.write(report)
-  process.exit(0)
-}, delay)
+const STAGE_STEP_MS = 700
+let stageIndex = 0
+function next() {
+  if (stageIndex < stageLines.length) {
+    process.stderr.write(stageLines[stageIndex] + '\n')
+    stageIndex += 1
+    setTimeout(next, STAGE_STEP_MS)
+    return
+  }
+  const remaining = Math.max(0, delay - stageLines.length * STAGE_STEP_MS)
+  setTimeout(() => {
+    process.stdout.write(report)
+    process.exit(0)
+  }, remaining)
+}
+next()
 EOF
 
+
+# One env array for every contract-server boot: the stub seam + its control
+# files + auto-check isolation. Kept in one place so new phases cannot drift.
+CONTRACT_SERVER_ENV=(
+  "CLI_DOCTOR_CHECK_PATH=$CONTRACT_STUB"
+  "E2E_SPAWN_LOG=$SPAWN_LOG"
+  "E2E_FAKE_REPORT=$FAKE_REPORT"
+  "E2E_DELAY_FILE=$DELAY_FILE"
+  "E2E_STAGE_FILE=$STAGE_FILE"
+  "CLI_DOCTOR_AUTO_CHECK=0"
+)
 
 STATE_DIR="$DSH_HOME/storages/cli-doctor"
 case "$STATE_DIR" in
   "$DSH_HOME"/storages/*) rm -rf "$STATE_DIR"; say "cleaned previous state dir: $STATE_DIR" ;;
   *) bad "refusing to remove unsafe state path $STATE_DIR"; summary "e2e-api" || true; exit 2 ;;
 esac
+
+set_stub_report() { # source-file
+  cp "$1" "$FAKE_REPORT"
+  say "stub report -> $(basename "$1")"
+}
 
 spawn_count() {
   if [ -s "$SPAWN_LOG" ]; then wc -l <"$SPAWN_LOG" | tr -d ' '; else printf '0'; fi
@@ -297,14 +427,48 @@ bg_post() { # label path -- starts curl in the BACKGROUND and stores its pid in 
 
 checked_at_now() { json_get "$LOGDIR/snapshot.body" "snapshot.checkedAt"; }
 
+# --------------------------------------- upstream checker fast-fail (M2) ---
+hdr "3b. upstream checker: unreachable pip index fails fast with a skipped reason"
+UPSTREAM_INDEX="http://127.0.0.1:9/simple"
+UPSTREAM_JSON="$LOGDIR/upstream-fastfail.json"
+UPSTREAM_ERR="$LOGDIR/upstream-fastfail.err"
+UPSTREAM_START="$(date +%s)"
+node "$PKG_DIR/bin/check.js" --json --no-update --pypi-index "$UPSTREAM_INDEX" \
+  >"$UPSTREAM_JSON" 2>"$UPSTREAM_ERR" &
+UPSTREAM_PID=$!
+UPSTREAM_TIMEOUT=150
+while kill -0 "$UPSTREAM_PID" 2>/dev/null; do
+  UPSTREAM_NOW="$(date +%s)"
+  if [ "$((UPSTREAM_NOW - UPSTREAM_START))" -ge "$UPSTREAM_TIMEOUT" ]; then
+    kill -9 "$UPSTREAM_PID" 2>/dev/null || true
+    bad "upstream checker did not finish within ${UPSTREAM_TIMEOUT}s"
+    break
+  fi
+  sleep 1
+done
+wait "$UPSTREAM_PID" 2>/dev/null
+UPSTREAM_RC=$?
+UPSTREAM_ELAPSED="$(( $(date +%s) - UPSTREAM_START ))"
+say "  upstream checker exit=$UPSTREAM_RC elapsed=${UPSTREAM_ELAPSED}s bytes=$(wc -c <"$UPSTREAM_JSON" | tr -d ' ')"
+say "  upstream stderr tail: $(tail -c 300 "$UPSTREAM_ERR")"
+assert_eq "upstream checker exit code" "0" "$UPSTREAM_RC"
+assert_valid_json "upstream checker prints valid JSON" "$UPSTREAM_JSON"
+assert_json "unreachable pip index leaves latest_checked=false" "$UPSTREAM_JSON" "managers.python_pip.latest_checked" "false"
+assert_contains "upstream skipped reason names the ecosystem" "Python/pip" "$UPSTREAM_JSON"
+assert_contains "upstream skipped reason names the unreachable index" "127.0.0.1:9" "$UPSTREAM_JSON"
+assert_contains "upstream skipped reason uses the M2 wording" "未核对最新版本" "$UPSTREAM_JSON"
+for manager in homebrew npm_global python_pip rust_bun_uv self_updating; do
+  assert_contains "upstream report keeps the five manager shapes ($manager)" "\"$manager\"" "$UPSTREAM_JSON"
+done
+if [ "$UPSTREAM_ELAPSED" -le 90 ]; then
+  ok "the unreachable-index path returns within 90 s (${UPSTREAM_ELAPSED}s, CONTRACT v2.10)"
+else
+  bad "the unreachable-index path took ${UPSTREAM_ELAPSED}s (>90 s, CONTRACT v2.10)"
+fi
+
 # ------------------------------------------------------- A. contract server
 hdr "4. boot contract server (stub checker, auto-check isolated off)"
-start_server contract \
-  "CLI_DOCTOR_CHECK_PATH=$CONTRACT_STUB" \
-  "E2E_SPAWN_LOG=$SPAWN_LOG" \
-  "E2E_FAKE_REPORT=$FAKE_REPORT" \
-  "E2E_DELAY_FILE=$DELAY_FILE" \
-  "CLI_DOCTOR_AUTO_CHECK=0" || { summary "e2e-api" || true; exit 1; }
+start_server contract "${CONTRACT_SERVER_ENV[@]}" || { summary "e2e-api" || true; exit 1; }
 
 hdr "5. GET /health (v2 capabilities + lastCheck)"
 CODE="$(req health GET /api/cli-doctor/health -H 'sec-fetch-site: same-origin')"
@@ -456,6 +620,15 @@ for key in HOMEBREW_NO_AUTO_UPDATE HOMEBREW_NO_ANALYTICS PIP_DISABLE_PIP_VERSION
   value="$(spawn_last_field "env.$key")"
   if [ -n "$value" ]; then ok "spawn env carries $key=$value"; else bad "spawn env is missing $key"; fi
 done
+# v2.10 default pip timeout is exported even when the plugin config omits it.
+assert_eq "spawn env carries the default CLICHR_PIP_TIMEOUT_MS" "90000" "$(spawn_last_field 'env.CLICHR_PIP_TIMEOUT_MS')"
+case "$SPAWN_ARGV" in
+  *--pypi-index*) bad "default config must not pass --pypi-index: $SPAWN_ARGV" ;;
+  *) ok "default config does not pass --pypi-index" ;;
+esac
+# v2.9: a complete report is not degraded.
+assert_json "fast check reports degradedCount 0 for a complete report" "$LOGDIR/check-fast.body" "degradedCount" "0"
+assert_json "fast check degraded list is empty for a complete report" "$LOGDIR/check-fast.body" "degraded" "[]"
 
 hdr "12. snapshot after the first run (summary vs full=1)"
 CODE="$(req snapshot GET /api/cli-doctor/snapshot -H 'sec-fetch-site: same-origin')"
@@ -473,12 +646,16 @@ if [ -z "$(json_get "$LOGDIR/snapshot.body" "snapshot.report")" ]; then
 else
   bad "default /snapshot carries the full report (should require ?full=1)"
 fi
-assert_json "summary toolCount counts the tool layer" "$LOGDIR/snapshot.body" "snapshot.summary.toolCount" "2"
+assert_json "summary toolCount counts the tool layer" "$LOGDIR/snapshot.body" "snapshot.summary.toolCount" "6"
 assert_json "summary depCount counts the dep layer" "$LOGDIR/snapshot.body" "snapshot.summary.depCount" "2"
 assert_json "summary conflictCount counts dep conflicts" "$LOGDIR/snapshot.body" "snapshot.summary.conflictCount" "1"
 assert_json "summary uncertainCount counts dep uncertain" "$LOGDIR/snapshot.body" "snapshot.summary.uncertainCount" "1"
 assert_json "summary mode is echoed" "$LOGDIR/snapshot.body" "snapshot.summary.mode" "fast"
 assert_json "summary checkedAt is echoed" "$LOGDIR/snapshot.body" "snapshot.summary.checkedAt" "$CHECKED_AT_1"
+# v2.9 degradation fields are present everywhere the summary is exposed.
+assert_json "summary carries degradedCount 0" "$LOGDIR/snapshot.body" "snapshot.summary.degradedCount" "0"
+assert_json "summary carries an empty degraded list" "$LOGDIR/snapshot.body" "snapshot.summary.degraded" "[]"
+assert_json "a complete snapshot has no degradedRun" "$LOGDIR/snapshot.body" "degradedRun" "null"
 
 CODE="$(req snapshot-full GET '/api/cli-doctor/snapshot?full=1' -H 'sec-fetch-site: same-origin')"
 assert_eq "snapshot?full=1 status" "200" "$CODE"
@@ -493,12 +670,16 @@ assert_json "status busy after run" "$LOGDIR/status-after.body" "busy" "false"
 assert_json "status lastCheck.checkedAt" "$LOGDIR/status-after.body" "lastCheck.checkedAt" "$CHECKED_AT_1"
 assert_json "status lastCheck.mode" "$LOGDIR/status-after.body" "lastCheck.mode" "fast"
 assert_contains "status lastCheck exposes ageMs" "ageMs" "$LOGDIR/status-after.body"
+assert_json "status lastCheck carries degradedCount" "$LOGDIR/status-after.body" "lastCheck.degradedCount" "0"
+assert_json "status lastCheck carries degraded" "$LOGDIR/status-after.body" "lastCheck.degraded" "[]"
 
 CODE="$(req history-one GET /api/cli-doctor/history -H 'sec-fetch-site: same-origin')"
 say "  body: $(cat "$LOGDIR/history-one.body")"
 assert_eq "history after run status" "200" "$CODE"
 assert_json "history has one entry" "$LOGDIR/history-one.body" "entries.0.checkedAt" "$CHECKED_AT_1"
 assert_json "history entry records the mode" "$LOGDIR/history-one.body" "entries.0.mode" "fast"
+assert_json "history summary carries degradedCount" "$LOGDIR/history-one.body" "entries.0.summary.degradedCount" "0"
+assert_json "history summary carries degraded" "$LOGDIR/history-one.body" "entries.0.summary.degraded" "[]"
 assert_contains "history entries only carry the summary (no report)" "summary" "$LOGDIR/history-one.body"
 assert_not_contains "history entries omit the full report" "stub-tool-a" "$LOGDIR/history-one.body"
 
@@ -618,9 +799,238 @@ CODE="$(req cancel-idle POST /api/cli-doctor/check/cancel -H 'sec-fetch-site: sa
 assert_eq "cancel when idle status" "200" "$CODE"
 assert_json "cancel when idle reports false" "$LOGDIR/cancel-idle.body" "cancelled" "false"
 
+
+# ------------------------------------------------ M1 degraded visibility ---
+hdr "17b. degraded run: visibility + healthy-snapshot protection"
+HEALTHY_SNAPSHOT_AT="$SNAPSHOT_BEFORE_CANCEL"
+say "  healthy snapshot before the degraded run: ${HEALTHY_SNAPSHOT_AT:-<none>}"
+set_stub_report "$DEGRADED_REPORT"
+printf '800' >"$DELAY_FILE"
+CODE="$(req check-degraded POST '/api/cli-doctor/check?mode=fast' -H 'sec-fetch-site: same-origin')"
+say "  body head: $(head -c 400 "$LOGDIR/check-degraded.body")"
+assert_eq "degraded check status" "200" "$CODE"
+assert_valid_json "degraded check body is valid JSON" "$LOGDIR/check-degraded.body"
+assert_json "degraded check ok" "$LOGDIR/check-degraded.body" "ok" "true"
+assert_json "degraded check reports degradedCount 3" "$LOGDIR/check-degraded.body" "degradedCount" "3"
+assert_json "degraded check is a fresh run" "$LOGDIR/check-degraded.body" "cache" "fresh"
+DEGRADED_AT="$(json_get "$LOGDIR/check-degraded.body" "checkedAt")"
+DEGRADED_REASONS="$(node -e '
+  const fs = require("node:fs");
+  const body = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  process.stdout.write((Array.isArray(body.degraded) ? body.degraded : []).map((entry) => entry && entry.reason).join(","));
+' "$LOGDIR/check-degraded.body")"
+assert_eq "degraded reasons are latest-unchecked/dependency-unchecked/skipped" "latest-unchecked,dependency-unchecked,skipped" "$DEGRADED_REASONS"
+assert_contains "degraded detail carries the mirror actually used" "pypi.tuna.tsinghua.edu.cn" "$LOGDIR/check-degraded.body"
+assert_contains "degraded detail carries the skipped reason" "索引不可达" "$LOGDIR/check-degraded.body"
+assert_contains "degraded skipped line carries the M2 wording" "未核对最新版本" "$LOGDIR/check-degraded.body"
+
+CODE="$(req snapshot-protected GET /api/cli-doctor/snapshot -H 'sec-fetch-site: same-origin')"
+say "  protected snapshot: $(head -c 400 "$LOGDIR/snapshot-protected.body")"
+assert_eq "protected snapshot status" "200" "$CODE"
+assert_json "the healthy snapshot is NOT overwritten by the degraded run" "$LOGDIR/snapshot-protected.body" "snapshot.checkedAt" "$HEALTHY_SNAPSHOT_AT"
+assert_json "the protected snapshot still reports degradedCount 0" "$LOGDIR/snapshot-protected.body" "snapshot.summary.degradedCount" "0"
+assert_json "the protected snapshot exposes degradedRun.checkedAt" "$LOGDIR/snapshot-protected.body" "degradedRun.checkedAt" "$DEGRADED_AT"
+DEGRADED_RUN_LEN="$(node -e '
+  const fs = require("node:fs");
+  const body = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  process.stdout.write(String(Array.isArray(body.degradedRun && body.degradedRun.degraded) ? body.degradedRun.degraded.length : -1));
+' "$LOGDIR/snapshot-protected.body")"
+assert_eq "degradedRun carries the three degraded entries" "3" "$DEGRADED_RUN_LEN"
+
+CODE="$(req health-after-degraded GET /api/cli-doctor/health -H 'sec-fetch-site: same-origin')"
+assert_json "health.lastCheck describes the protected healthy snapshot" "$LOGDIR/health-after-degraded.body" "lastCheck.checkedAt" "$HEALTHY_SNAPSHOT_AT"
+assert_json "health.lastCheck carries degradedCount 0" "$LOGDIR/health-after-degraded.body" "lastCheck.degradedCount" "0"
+CODE="$(req status-after-degraded GET /api/cli-doctor/status -H 'sec-fetch-site: same-origin')"
+assert_json "status.lastCheck describes the protected healthy snapshot" "$LOGDIR/status-after-degraded.body" "lastCheck.checkedAt" "$HEALTHY_SNAPSHOT_AT"
+assert_json "status.lastCheck carries degraded" "$LOGDIR/status-after-degraded.body" "lastCheck.degraded" "[]"
+
+CODE="$(req history-after-degraded GET /api/cli-doctor/history -H 'sec-fetch-site: same-origin')"
+say "  history entries: $(node -e '
+  const fs = require("node:fs");
+  const body = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  process.stdout.write((body.entries || []).slice(0, 3).map((entry) => `${entry.mode}:${entry.summary && entry.summary.degradedCount}`).join(" "));
+' "$LOGDIR/history-after-degraded.body")"
+assert_json "history still records the degraded run" "$LOGDIR/history-after-degraded.body" "entries.0.checkedAt" "$DEGRADED_AT"
+assert_json "history summary of the degraded run carries degradedCount 3" "$LOGDIR/history-after-degraded.body" "entries.0.summary.degradedCount" "3"
+HISTORY_DEGRADED_LEN="$(node -e '
+  const fs = require("node:fs");
+  const body = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  const entry = (body.entries || [])[0] || {};
+  process.stdout.write(String(Array.isArray(entry.summary && entry.summary.degraded) ? entry.summary.degraded.length : -1));
+' "$LOGDIR/history-after-degraded.body")"
+assert_eq "history degraded entry carries the degraded list" "3" "$HISTORY_DEGRADED_LEN"
+set_stub_report "$HEALTHY_REPORT_BACKUP"
+
+hdr "17c. no healthy snapshot: degraded replaces; healthy replaces; restart keeps lastDegraded"
+stop_server
+case "$STATE_DIR" in
+  "$DSH_HOME"/storages/*) rm -rf "$STATE_DIR"; say "cleaned state dir for the fresh matrix: $STATE_DIR" ;;
+  *) bad "refusing to remove unsafe state path $STATE_DIR"; summary "e2e-api" || true; exit 2 ;;
+esac
+start_server contract-degraded-fresh "${CONTRACT_SERVER_ENV[@]}" || { summary "e2e-api" || true; exit 1; }
+printf '800' >"$DELAY_FILE"
+
+set_stub_report "$DEGRADED_REPORT"
+CODE="$(req check-degraded-first POST '/api/cli-doctor/check?mode=fast' -H 'sec-fetch-site: same-origin')"
+assert_eq "first degraded run status" "200" "$CODE"
+FIRST_DEGRADED_AT="$(json_get "$LOGDIR/check-degraded-first.body" "checkedAt")"
+CODE="$(req snapshot-after-first-degraded GET /api/cli-doctor/snapshot -H 'sec-fetch-site: same-origin')"
+assert_json "with no healthy snapshot, the degraded run replaces it" "$LOGDIR/snapshot-after-first-degraded.body" "snapshot.checkedAt" "$FIRST_DEGRADED_AT"
+assert_json "the degraded snapshot carries degradedCount 3" "$LOGDIR/snapshot-after-first-degraded.body" "snapshot.summary.degradedCount" "3"
+assert_json "a replacing degraded run is not a protected degradedRun" "$LOGDIR/snapshot-after-first-degraded.body" "degradedRun" "null"
+
+set_stub_report "$HEALTHY_REPORT_BACKUP"
+CODE="$(req check-healthy-after-degraded POST '/api/cli-doctor/check?mode=fast' -H 'sec-fetch-site: same-origin')"
+assert_eq "healthy run after a degraded snapshot status" "200" "$CODE"
+HEALTHY_AT_2="$(json_get "$LOGDIR/check-healthy-after-degraded.body" "checkedAt")"
+CODE="$(req snapshot-after-healthy GET /api/cli-doctor/snapshot -H 'sec-fetch-site: same-origin')"
+assert_json "a healthy run replaces the degraded snapshot" "$LOGDIR/snapshot-after-healthy.body" "snapshot.checkedAt" "$HEALTHY_AT_2"
+assert_json "the healthy snapshot reports degradedCount 0" "$LOGDIR/snapshot-after-healthy.body" "snapshot.summary.degradedCount" "0"
+assert_json "a healthy run clears degradedRun" "$LOGDIR/snapshot-after-healthy.body" "degradedRun" "null"
+
+set_stub_report "$DEGRADED_REPORT"
+CODE="$(req check-degraded-protected POST '/api/cli-doctor/check?mode=fast' -H 'sec-fetch-site: same-origin')"
+assert_eq "later degraded run status" "200" "$CODE"
+PROTECTED_AT="$(json_get "$LOGDIR/check-degraded-protected.body" "checkedAt")"
+CODE="$(req snapshot-protected-2 GET /api/cli-doctor/snapshot -H 'sec-fetch-site: same-origin')"
+assert_json "the later degraded run keeps the healthy snapshot" "$LOGDIR/snapshot-protected-2.body" "snapshot.checkedAt" "$HEALTHY_AT_2"
+assert_json "protected snapshot stays healthy (second matrix)" "$LOGDIR/snapshot-protected-2.body" "snapshot.summary.degradedCount" "0"
+assert_json "protected degradedRun records the later run" "$LOGDIR/snapshot-protected-2.body" "degradedRun.checkedAt" "$PROTECTED_AT"
+
+stop_server
+start_server contract-degraded-restart "${CONTRACT_SERVER_ENV[@]}" || { summary "e2e-api" || true; exit 1; }
+CODE="$(req snapshot-after-degraded-restart GET /api/cli-doctor/snapshot -H 'sec-fetch-site: same-origin')"
+assert_json "the protected healthy snapshot survives a restart" "$LOGDIR/snapshot-after-degraded-restart.body" "snapshot.checkedAt" "$HEALTHY_AT_2"
+assert_json "the restored healthy snapshot stays healthy" "$LOGDIR/snapshot-after-degraded-restart.body" "snapshot.summary.degradedCount" "0"
+assert_json "lastDegraded/degradedRun survives a restart" "$LOGDIR/snapshot-after-degraded-restart.body" "degradedRun.checkedAt" "$PROTECTED_AT"
+STATE_FILE="$STATE_DIR/state.json"
+assert_contains "state.json persists lastDegraded" "lastDegraded" "$STATE_FILE"
+assert_contains "state.json keeps schemaVersion 1" '"schemaVersion":1' "$STATE_FILE"
+set_stub_report "$HEALTHY_REPORT_BACKUP"
+
+hdr "17d. /status.running phase/stage from the checker's stderr markers"
+: >"$STAGE_FILE"
+printf '2500' >"$DELAY_FILE"
+bg_post phase-default '/api/cli-doctor/check?mode=full'
+PID_PHASE="$BG_PID"
+sleep 0.6
+curl -sS --max-time 3 -H 'sec-fetch-site: same-origin' -o "$LOGDIR/status-phase-default.body" \
+  "$BASE_URL/api/cli-doctor/status" 2>/dev/null || true
+say "  default running status: $(cat "$LOGDIR/status-phase-default.body")"
+assert_json "a run without markers reports phase running" "$LOGDIR/status-phase-default.body" "running.phase" "running"
+assert_json "a run without markers has no stage yet" "$LOGDIR/status-phase-default.body" "running.stage" "null"
+wait "$PID_PHASE" 2>/dev/null || true
+if wait_busy false 30; then ok "the marker test run finished cleanly"; else bad "the marker test run stayed busy"; fi
+
+printf '%s\n' \
+  '[brew] 刷新 formula 索引（可能 30~90s）...' \
+  '[pip] 正在比对已装包与镜像上的最新版本（241+ 包，需 1~3 分钟）...' \
+  '[pip] 主源失败，切换清华镜像重试...' >"$STAGE_FILE"
+printf '6000' >"$DELAY_FILE"
+bg_post phase-markers '/api/cli-doctor/check?mode=full'
+PID_PHASE="$BG_PID"
+SEEN_PHASES=""
+LAST_MIRROR_STAGE=""
+POLLS=0
+while [ "$POLLS" -lt 120 ]; do
+  curl -sS --max-time 3 -H 'sec-fetch-site: same-origin' -o "$LOGDIR/status-phase-poll.body" \
+    "$BASE_URL/api/cli-doctor/status" 2>/dev/null || true
+  PHASE_NOW="$(json_get "$LOGDIR/status-phase-poll.body" "running.phase" 2>/dev/null)"
+  STAGE_NOW="$(json_get "$LOGDIR/status-phase-poll.body" "running.stage" 2>/dev/null)"
+  if [ -n "$PHASE_NOW" ] && [ "$PHASE_NOW" != "null" ]; then
+    cp "$LOGDIR/status-phase-poll.body" "$LOGDIR/status-phase-running.body"
+  fi
+  if [ -n "$PHASE_NOW" ] && [ "$PHASE_NOW" != "null" ]; then
+    case ",$SEEN_PHASES," in
+      *",$PHASE_NOW,"*) ;;
+      *) SEEN_PHASES="${SEEN_PHASES:+$SEEN_PHASES,}$PHASE_NOW" ;;
+    esac
+    if [ "$PHASE_NOW" = "pip-mirror-fallback" ] && [ -n "$STAGE_NOW" ]; then
+      LAST_MIRROR_STAGE="$STAGE_NOW"
+    fi
+    if [ -n "$STAGE_NOW" ]; then
+      STAGE_LEN="$(printf '%s' "$STAGE_NOW" | wc -c | tr -d ' ')"
+      if [ "$STAGE_LEN" -gt 120 ]; then
+        bad "stage text exceeds 120 characters ($STAGE_LEN)"
+        break
+      fi
+    fi
+  fi
+  kill -0 "$PID_PHASE" 2>/dev/null || break
+  sleep 0.15
+  POLLS=$((POLLS + 1))
+done
+wait "$PID_PHASE" 2>/dev/null || true
+say "  phases observed: ${SEEN_PHASES:-none}"
+for want in brew-update pip-outdated pip-mirror-fallback; do
+  case ",$SEEN_PHASES," in
+    *",$want,"*) ok "phase $want was observed while running" ;;
+    *) bad "phase $want was never observed (saw: ${SEEN_PHASES:-none})" ;;
+  esac
+done
+assert_eq "the stage text is the latest stderr marker" '[pip] 主源失败，切换清华镜像重试...' "$LAST_MIRROR_STAGE"
+assert_file "a running /status body was captured during the marker run" "$LOGDIR/status-phase-running.body"
+assert_contains "the running status exposes phase" '"phase"' "$LOGDIR/status-phase-running.body"
+assert_contains "the running status exposes stage" '"stage"' "$LOGDIR/status-phase-running.body"
+NO_PERCENT="$(node -e '
+  const fs = require("node:fs");
+  const body = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  const running = body.running && typeof body.running === "object" ? body.running : {};
+  const fabricated = Object.keys(running).some((key) => /percent|percentage|progress|pct/i.test(key));
+  process.stdout.write(String(fabricated));
+' "$LOGDIR/status-phase-running.body")"
+assert_eq "the running object exposes no fabricated percentage" "false" "$NO_PERCENT"
+: >"$STAGE_FILE"
+printf '1200' >"$DELAY_FILE"
+
+hdr "17e. pypiIndex / pipTimeoutMs reach the checker argv + env"
+stop_server
+PROFILE_PATCH="$DSH_HOME/profiles/$PROFILE/cordis.patch.yml"
+case "$PROFILE_PATCH" in
+  "$DSH_HOME"/profiles/*) : ;;
+  *) bad "unsafe profile patch path: $PROFILE_PATCH"; summary "e2e-api" || true; exit 2 ;;
+esac
+cp "$PROFILE_PATCH" "$LOGDIR/cordis.patch.backup"
+cat >"$PROFILE_PATCH" <<'YAML'
+- id: cli-doctor
+  config:
+    autoCheck: true
+    staleAfterHours: 12
+    keepHistory: 20
+    checkTimeoutMs: 900000
+    pypiIndex: http://127.0.0.1:9/simple
+    pipTimeoutMs: 23456
+YAML
+set_stub_report "$HEALTHY_REPORT_BACKUP"
+printf '800' >"$DELAY_FILE"
+if ! start_server contract-config "${CONTRACT_SERVER_ENV[@]}"; then
+  cp "$LOGDIR/cordis.patch.backup" "$PROFILE_PATCH"
+  summary "e2e-api" || true
+  exit 1
+fi
+CODE="$(req check-config POST '/api/cli-doctor/check?mode=fast' -H 'sec-fetch-site: same-origin')"
+assert_eq "configured run status" "200" "$CODE"
+assert_json "configured run ok" "$LOGDIR/check-config.body" "ok" "true"
+CFG_ARGV="$(spawn_last_field 'argv')"
+say "  configured argv: $CFG_ARGV"
+case "$CFG_ARGV" in
+  *'--pypi-index'*) ok "pypiIndex reaches the checker argv" ;;
+  *) bad "pypiIndex missing from the checker argv: $CFG_ARGV" ;;
+esac
+case "$CFG_ARGV" in
+  *'http://127.0.0.1:9/simple'*) ok "the configured pypi index value is passed" ;;
+  *) bad "configured pypi index value missing from argv: $CFG_ARGV" ;;
+esac
+assert_eq "configured pipTimeoutMs reaches the child env" "23456" "$(spawn_last_field 'env.CLICHR_PIP_TIMEOUT_MS')"
+cp "$LOGDIR/cordis.patch.backup" "$PROFILE_PATCH"
+say "restored the scratch profile patch (the running server keeps the applied config)"
+
 # ------------------------------------------------------------ persistence --
 printf '1200' >"$DELAY_FILE"
 hdr "18. persistence + corrupt-file tolerance + write-failure containment"
+CODE="$(req snapshot-pre-persist GET /api/cli-doctor/snapshot -H 'sec-fetch-site: same-origin')"
+PERSIST_CHECKED_AT="$(json_get "$LOGDIR/snapshot-pre-persist.body" "snapshot.checkedAt")"
+say "  snapshot that must survive a restart: $PERSIST_CHECKED_AT"
 STATE_FILE="$STATE_DIR/state.json"
 if [ -f "$STATE_FILE" ]; then
   ok "state.json was written: $STATE_FILE ($(wc -c <"$STATE_FILE" | tr -d ' ') bytes)"
@@ -640,15 +1050,10 @@ else
 fi
 
 stop_server
-start_server contract-restart \
-  "CLI_DOCTOR_CHECK_PATH=$CONTRACT_STUB" \
-  "E2E_SPAWN_LOG=$SPAWN_LOG" \
-  "E2E_FAKE_REPORT=$FAKE_REPORT" \
-  "E2E_DELAY_FILE=$DELAY_FILE" \
-  "CLI_DOCTOR_AUTO_CHECK=0" || { summary "e2e-api" || true; exit 1; }
+start_server contract-restart "${CONTRACT_SERVER_ENV[@]}" || { summary "e2e-api" || true; exit 1; }
 CODE="$(req snapshot-restored GET /api/cli-doctor/snapshot -H 'sec-fetch-site: same-origin')"
 assert_eq "snapshot after restart status" "200" "$CODE"
-assert_json "snapshot survives a restart" "$LOGDIR/snapshot-restored.body" "snapshot.checkedAt" "$SNAPSHOT_BEFORE_CANCEL"
+assert_json "snapshot survives a restart" "$LOGDIR/snapshot-restored.body" "snapshot.checkedAt" "$PERSIST_CHECKED_AT"
 CODE="$(req history-restored GET /api/cli-doctor/history -H 'sec-fetch-site: same-origin')"
 HISTORY_RESTORED_LEN="$(node -e '
   const fs = require("node:fs");
@@ -664,12 +1069,7 @@ fi
 stop_server
 say "corrupting $STATE_FILE to prove load tolerance"
 printf '{ this is not json' >"$STATE_FILE"
-start_server contract-corrupt \
-  "CLI_DOCTOR_CHECK_PATH=$CONTRACT_STUB" \
-  "E2E_SPAWN_LOG=$SPAWN_LOG" \
-  "E2E_FAKE_REPORT=$FAKE_REPORT" \
-  "E2E_DELAY_FILE=$DELAY_FILE" \
-  "CLI_DOCTOR_AUTO_CHECK=0" || { summary "e2e-api" || true; exit 1; }
+start_server contract-corrupt "${CONTRACT_SERVER_ENV[@]}" || { summary "e2e-api" || true; exit 1; }
 CODE="$(req health-corrupt GET /api/cli-doctor/health -H 'sec-fetch-site: same-origin')"
 assert_eq "health survives a corrupt state file" "200" "$CODE"
 CODE="$(req snapshot-corrupt GET /api/cli-doctor/snapshot -H 'sec-fetch-site: same-origin')"
@@ -736,6 +1136,19 @@ if [ "$RUN_CHECK" -eq 1 ]; then
   say "  report.scope: $(json_get "$LOGDIR/check-real.body" "report.scope")"
   say "  report.elapsed_ms: $(json_get "$LOGDIR/check-real.body" "report.elapsed_ms")"
   REAL_CHECKED_AT="$(json_get "$LOGDIR/check-real.body" "checkedAt")"
+  assert_contains "the real check response carries degraded metadata" "degraded" "$LOGDIR/check-real.body"
+  REAL_DEGRADED_COUNT="$(json_get "$LOGDIR/check-real.body" "degradedCount")"
+  REAL_DEGRADED_LEN="$(node -e '
+    const fs = require("node:fs");
+    const body = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    process.stdout.write(String(Array.isArray(body.degraded) ? body.degraded.length : -1));
+  ' "$LOGDIR/check-real.body")"
+  if node -e 'const v = Number(process.argv[1]); process.exit(Number.isInteger(v) && v >= 0 ? 0 : 1)' "$REAL_DEGRADED_COUNT"; then
+    ok "the real check reports an integer degradedCount (${REAL_DEGRADED_COUNT})"
+  else
+    bad "the real check degradedCount is not an integer: ${REAL_DEGRADED_COUNT}"
+  fi
+  assert_eq "the real degraded array matches degradedCount" "$REAL_DEGRADED_COUNT" "$REAL_DEGRADED_LEN"
   REAL_ELAPSED_MS="$(json_get "$LOGDIR/check-real.body" "elapsedMs")"
   if node -e 'const value = Number(process.argv[1]); process.exit(Number.isFinite(value) && value >= 1000 ? 0 : 1)' "$REAL_ELAPSED_MS"; then
     ok "real check reports a realistic elapsedMs (${REAL_ELAPSED_MS} ms)"
@@ -752,6 +1165,8 @@ if [ "$RUN_CHECK" -eq 1 ]; then
   assert_eq "real snapshot after restart status" "200" "$CODE"
   assert_json "the real snapshot survives a restart" "$LOGDIR/snapshot-real-restored.body" "snapshot.checkedAt" "$REAL_CHECKED_AT"
   assert_json "the restored real snapshot keeps mode=full" "$LOGDIR/snapshot-real-restored.body" "snapshot.mode" "full"
+  assert_json "the restored real snapshot keeps its degradedCount" "$LOGDIR/snapshot-real-restored.body" "snapshot.summary.degradedCount" "$REAL_DEGRADED_COUNT"
+  assert_contains "the real snapshot response carries the degradedRun key" '"degradedRun"' "$LOGDIR/snapshot-real-restored.body"
   CODE="$(req snapshot-real-full GET '/api/cli-doctor/snapshot?full=1' -H 'sec-fetch-site: same-origin')"
   assert_contains "the restored real snapshot carries the full report" "managers" "$LOGDIR/snapshot-real-full.body"
 else
@@ -831,6 +1246,15 @@ else
     assert_contains "served bytes carry the summary filter clear action" "清除筛选" "$LOGDIR/client-bundle.body"
     assert_contains "served bytes carry the filter match header" "匹配 " "$LOGDIR/client-bundle.body"
     assert_contains "served bytes carry aria-pressed summary cards" "aria-pressed" "$LOGDIR/client-bundle.body"
+    # v2.9 batch (M1) surface: degraded banner/blocks/risk/degradedRun + export.
+    assert_contains "served bytes carry the degraded banner marker" "data-dsh-cli-doctor-degraded" "$LOGDIR/client-bundle.body"
+    assert_contains "served bytes carry the degraded block marker" "data-dsh-cli-doctor-degraded-block" "$LOGDIR/client-bundle.body"
+    assert_contains "served bytes carry the degraded risk annotation" "data-dsh-cli-doctor-degraded-risk" "$LOGDIR/client-bundle.body"
+    assert_contains "served bytes carry the degraded-run notice" "data-dsh-cli-doctor-degraded-run" "$LOGDIR/client-bundle.body"
+    assert_contains "served bytes carry the degraded banner copy" "降级提示" "$LOGDIR/client-bundle.body"
+    assert_contains "served bytes carry the degraded-run copy" "最近一次检查已降级" "$LOGDIR/client-bundle.body"
+    assert_contains "served bytes carry the degradation caveat" "不含未核对生态" "$LOGDIR/client-bundle.body"
+    assert_contains "served bytes carry the Markdown degraded section" "### 降级项（" "$LOGDIR/client-bundle.body"
   fi
 fi
 

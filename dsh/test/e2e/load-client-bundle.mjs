@@ -50,6 +50,11 @@ function bad(label, detail = '') {
   process.stdout.write(`FAIL: ${label}${detail ? `: ${detail}` : ''}\n`)
 }
 
+function truthy(label, value, detail = '') {
+  if (value) ok(label, detail)
+  else bad(label, detail)
+}
+
 function eq(label, expected, actual) {
   if (Object.is(expected, actual)) ok(label, String(actual))
   else bad(label, `expected ${JSON.stringify(expected)} actual ${JSON.stringify(actual)}`)
@@ -270,6 +275,15 @@ try {
     ['summary filter match prefix', '匹配 '],
     ['summary card aria-pressed', 'aria-pressed'],
     ['markdown report title', '# CLI Doctor 诊断报告'],
+    ['degraded banner marker', 'data-dsh-cli-doctor-degraded'],
+    ['degraded block marker', 'data-dsh-cli-doctor-degraded-block'],
+    ['degraded risk annotation', 'data-dsh-cli-doctor-degraded-risk'],
+    ['degraded-run notice marker', 'data-dsh-cli-doctor-degraded-run'],
+    ['degraded banner copy', '降级提示'],
+    ['degraded unverified copy', '该生态未联网核对'],
+    ['degraded-run copy', '最近一次检查已降级'],
+    ['degraded markdown section', '### 降级项（'],
+    ['degraded reason label', '未联网核对最新版本'],
   ]) {
     if (source.includes(needle)) ok(`bundle carries the ${label}`)
     else bad(`bundle is missing the ${label}`, `looked for ${JSON.stringify(needle)}`)
@@ -279,6 +293,70 @@ try {
   try { dom.window.close() } catch { /* nothing to close */ }
 } catch (error) {
   bad('panel render threw', error && error.message ? error.message : String(error))
+}
+
+
+/* --------------------------------- v2.11 display metadata (§v2.11) --- */
+
+section('v2.11 display metadata (locale + icon)')
+try {
+  const { readFileSync, statSync } = nodeRequire('node:fs')
+  const { spawnSync } = nodeRequire('node:child_process')
+  const pkgPath = path.join(PKG_ROOT, 'package.json')
+  const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+
+  eq('./locale/*.json export', './locale/*.json', pkg.exports?.['./locale/*.json'])
+  eq('./icon export', './icon.svg', pkg.exports?.['./icon'])
+  eq('./client export stays', './lib/client.js', pkg.exports?.['./client'])
+  eq('./package.json export stays', './package.json', pkg.exports?.['./package.json'])
+  truthy('files[] includes locale', Array.isArray(pkg.files) && pkg.files.includes('locale'))
+  truthy('files[] includes icon.svg', Array.isArray(pkg.files) && pkg.files.includes('icon.svg'))
+
+  for (const lang of ['zh', 'en']) {
+    const localePath = path.join(PKG_ROOT, 'locale', `${lang}.json`)
+    let parsed = null
+    try { parsed = JSON.parse(readFileSync(localePath, 'utf8')) } catch { parsed = null }
+    truthy(`locale/${lang}.json parses`, parsed !== null, localePath)
+    const meta = parsed && typeof parsed.meta === 'object' ? parsed.meta : null
+    truthy(`locale/${lang}.json has a meta object`, meta !== null)
+    truthy(`locale/${lang}.json meta.title is a non-empty single-line string`,
+      typeof meta?.title === 'string' && meta.title.trim() !== '' && !meta.title.includes('\n'),
+      JSON.stringify(meta?.title))
+    truthy(`locale/${lang}.json meta.description is a non-empty single-line string`,
+      typeof meta?.description === 'string' && meta.description.trim().length >= 20 && !meta.description.includes('\n'),
+      JSON.stringify(meta?.description))
+    eq(`locale/${lang}.json title is CLI Doctor`, 'CLI Doctor', meta?.title)
+    if (lang === 'zh') {
+      truthy('zh description states the read-only boundary', /只读/.test(meta?.description ?? '') && /不执行(任何)?升级/.test(meta?.description ?? ''), String(meta?.description))
+    } else {
+      truthy('en description states the read-only boundary', /read-only/i.test(meta?.description ?? '') && /never runs an upgrade/i.test(meta?.description ?? ''), String(meta?.description))
+    }
+  }
+
+  const iconPath = path.join(PKG_ROOT, 'icon.svg')
+  const iconStat = statSync(iconPath)
+  truthy('icon.svg exists and is <= 256 KiB', iconStat.isFile() && iconStat.size > 0 && iconStat.size <= 256 * 1024, `${iconStat.size} bytes`)
+  const icon = readFileSync(iconPath, 'utf8')
+  const trimmedIcon = icon.trim()
+  truthy('icon.svg starts with an svg root (xml declaration allowed)', trimmedIcon.startsWith('<svg') || trimmedIcon.startsWith('<?xml'), trimmedIcon.slice(0, 60))
+  truthy('icon.svg is well-formed enough to carry a closing tag', icon.includes('<svg') && icon.includes('</svg>'))
+  truthy('icon.svg declares a viewBox', /\bviewBox=/.test(icon))
+  truthy('icon.svg carries no script element', !/<script[\s>]/i.test(icon))
+  truthy('icon.svg carries no external URL reference', !/(?:href|src)=["']https?:/i.test(icon))
+  // Optional XML well-formedness proof when python3 is available; the macOS e2e
+  // host ships it, but a missing python3 must not fail this stage.
+  const xmlCheck = spawnSync('python3', ['-c', 'import sys, xml.etree.ElementTree as ET; ET.parse(sys.argv[1])', iconPath], { encoding: 'utf8' })
+  if (xmlCheck.error && String(xmlCheck.error.code) === 'ENOENT') {
+    process.stdout.write('SKIP: python3 unavailable; XML well-formedness not re-parsed\n')
+  } else {
+    eq('icon.svg parses as XML', 0, xmlCheck.status)
+  }
+
+  // The package manifest keeps the bundle/keywords metadata from v2.
+  truthy('package.json keeps the dsh bundle declaration', Boolean(pkg.dsh?.bundle?.patch))
+  truthy('package.json keeps the web client declaration', pkg.dsh?.client?.platform === 'web')
+} catch (error) {
+  bad('display metadata check threw', error && error.message ? error.message : String(error))
 }
 
 section('icon component')

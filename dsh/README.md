@@ -7,7 +7,7 @@
 - 侧边栏入口 id：`cli-doctor`（顺序 30，在 Plugins、Schedules 之后）
 - 运行面：Host 半体（`src/host/index.js`，注册 `/api/cli-doctor/*`）+ 浏览器半体（`lib/client.js`，注册侧栏 slot）
 - 运行时依赖：无（client bundle 只 require `react` / `react/jsx-runtime`）
-- 契约：`CONTRACT.md` v2（随包发布；2026-11-06 增补优先于 v1 正文）
+- 契约：`CONTRACT.md` v2（随包发布；含 2026-11-06 与 2026-12-06 两批增补，增补优先于 v1 正文）
 - 与 Codex 侧栏插件互不影响：本目录自包含，不改动 `plugin.json`、`mcp.json`、`codex-server.js`、
   `dashboard/**` 等任何 Codex 适配文件
 
@@ -27,6 +27,16 @@
 - **共享请求（不再是 409）**：已有诊断在跑时，新的 `POST /check` 会 attach 到同一次运行，
   两个请求都返回 200、`checkedAt` 相同、只 spawn 一个检查器进程（`cache:"attached"`、`shared:true`）。
 - **历史**：每次成功诊断只保存摘要（≤ 1 KB），`GET /history?limit=N`（默认 20，上限 100）返回新→旧列表。
+- **降级可见性（M1）**：没联网核对到的生态不再显示成「0 冲突 / 0 待核验」而是明确标注降级：
+  Host 在 summary/lastCheck/history 与 `/snapshot.degradedRun` 带 `degraded`/`degradedCount`；
+  面板顶部出现降级条、受影响生态分块头带降级标记、依赖风险区标注「不含未核对生态」；
+  **降级 run 不覆盖上一份健康快照**，而是在顶部提示「最近一次检查已降级，当前显示的是上一次完整结果」。
+  Markdown 导出含「降级项」明细；`skipped` 原因会作为降级项展示且不与「未检查」行重复。
+- **快速失败（M2）**：pip 镜像不可达时先做 ≤8 s 索引预检，跳过两次长超时尝试，直接
+  `latest_checked=false` 并在 `skipped` 写入「Python/pip: 索引不可达（…），未核对最新版本」；
+  整体从约 10 分钟降到 ≤90 s。pip 单次尝试超时可用 `pipTimeoutMs` 配置（默认 90000 ms）。
+- **展示元数据（M4）**：随包发布 `locale/zh.json`、`locale/en.json` 与 `icon.svg`，
+  Plugins 页可读取 `meta.title`/`meta.description` 与插件图标（详见下文「展示元数据」）。
 - **只读边界（永久）**：只检查、只生成建议命令供用户自行复制执行；**不执行升级、不接管包管理器、
   不提供「交给 Agent 执行升级」入口**。面板的升级命令只能复制，插件不会运行它。
 - **主题与可访问性**：状态色使用 `var(--dsw-alias-*, 回退值)` 主题 token；自动检查/取消用
@@ -130,7 +140,9 @@ curl -sS -H 'sec-fetch-site: same-origin' http://127.0.0.1:<port>/api/cli-doctor
    full 诊断（可取消），也可以手动点「一键诊断当前状态」/「重新诊断」。
 3. 诊断中按钮进入 loading，出现「取消」；取消后保留上次快照（若没有则回到空态）。
 4. 面板底部固定显示「只读检查，未执行任何升级」；没有任何升级动作发生。
-5. 需要重启才能生效时，插件管理器会明确返回 `restart-required`。
+5. 若上次检查有生态未联网核对，面板顶部会显示降级条（受影响生态 + 原因）；此时显示的可能是上一次
+   完整快照，并带「最近一次检查已降级」提示。
+6. 需要重启才能生效时，插件管理器会明确返回 `restart-required`。
 
 ## Host 接口（CONTRACT v2.1）
 
@@ -139,16 +151,54 @@ curl -sS -H 'sec-fetch-site: same-origin' http://127.0.0.1:<port>/api/cli-doctor
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET/HEAD | `/api/cli-doctor/health` | `{ok, version, busy, capabilities:{snapshot,history,cancel}, lastCheck\|null}` |
-| GET/HEAD | `/api/cli-doctor/snapshot[?full=1]` | `{ok, snapshot:{checkedAt,mode,elapsedMs,ageMs,stale,summary,report?}\|null, busy, cache:{ttlMs,autoCheck}}`；`full=1` 才带完整报告，无缓存时 `snapshot:null`（不是 404） |
-| GET/HEAD | `/api/cli-doctor/status` | `{ok, busy, running:{startedAt,elapsedMs,mode,waiters}\|null, lastCheck, cache:{ttlMs}}` |
-| GET/HEAD | `/api/cli-doctor/history[?limit=N]` | `{ok, entries:[{checkedAt,mode,elapsedMs,summary}]}`，新→旧 |
-| POST | `/api/cli-doctor/check[?mode=fast\|full][&force=0]` | `{ok, report, checkedAt, mode, elapsedMs, cache:'fresh'\|'hit'\|'attached', shared}`；默认 `force=1` 每次重跑，`force=0` 命中外缓存 |
+| GET/HEAD | `/api/cli-doctor/health` | `{ok, version, busy, capabilities:{snapshot,history,cancel}, lastCheck\|null}`；`lastCheck` 含 `checkedAt/mode/ageMs/degraded/degradedCount` |
+| GET/HEAD | `/api/cli-doctor/snapshot[?full=1]` | `{ok, snapshot:{checkedAt,mode,elapsedMs,ageMs,stale,summary,report?}\|null, busy, cache:{ttlMs,autoCheck}, degradedRun}`；`summary` 含 `degraded/degradedCount`；`full=1` 才带完整报告，无缓存时 `snapshot:null`（不是 404）；`degradedRun:{checkedAt,degraded}\|null` 表示被保护下来的降级 run |
+| GET/HEAD | `/api/cli-doctor/status` | `{ok, busy, running:{startedAt,elapsedMs,mode,waiters,phase,stage}\|null, lastCheck, cache:{ttlMs}}`；`phase` ∈ `running/brew-update/pip-outdated/pip-mirror-fallback`，`stage` 为最近一条检查器 stderr 标记（≤120 字符，不伪造百分比） |
+| GET/HEAD | `/api/cli-doctor/history[?limit=N]` | `{ok, entries:[{checkedAt,mode,elapsedMs,summary}]}`，新→旧；`summary` 含 `degraded/degradedCount` |
+| POST | `/api/cli-doctor/check[?mode=fast\|full][&force=0]` | `{ok, report, checkedAt, mode, elapsedMs, degraded, degradedCount, cache:'fresh'\|'hit'\|'attached', shared}`；默认 `force=1` 每次重跑，`force=0` 命中外缓存；响应始终返回**本次**真实 report 与 degraded |
 | POST | `/api/cli-doctor/check/cancel` | `{ok, cancelled:<bool>}`；无运行中诊断时返回 `false` |
 
 Host 配置（`cordis.patch.yml` 默认块，代码内 `resolveConfig` 兜底）：
-`autoCheck:true`、`staleAfterHours:12`、`keepHistory:20`、`checkTimeoutMs:900000`；
+`autoCheck:true`、`staleAfterHours:12`、`keepHistory:20`、`checkTimeoutMs:900000`、
+`pypiIndex`（可选，非空时为 check.js 追加 `--pypi-index <url>`，例如清华镜像）、
+`pipTimeoutMs:90000`（pip 单次尝试超时，透传为子进程 env `CLICHR_PIP_TIMEOUT_MS`）；
 运行数据落在 `config.dataDir || ($DSH_HOME || ~/.dsh)/storages/cli-doctor/state.json`（原子写，0700/0600）。
+
+## 降级可见性（未联网核对）
+
+如果某个生态因为断网、镜像不可达或检查超时而没有完成联网核对，插件不会把它当成「0 问题」：
+
+- **Host 判定**：`degradeReport(report)` 产出 `degraded:[{manager,reason,detail}]`，reason 为
+  `latest-unchecked`（未核对最新版本，detail 优先带实际使用的镜像）、`dependency-unchecked`
+  （依赖影响未检查）、`empty-coverage`（命中了生态但没有任何覆盖且未说明原因）、`skipped`
+  （检查器明确写了跳过原因）。`summary` 因此新增 `degraded` 与 `degradedCount`，出现在
+  `/snapshot`、`/health.lastCheck`、`/status.lastCheck`、`/history[].summary` 与 `POST /check`。
+- **快照保护**：一次降级 run **不会覆盖**上一份健康快照，而是记录为 `degradedRun` 并照常写入历史；
+  面板顶部提示「最近一次检查已降级，当前显示的是上一次完整结果」。没有健康快照可保护时，
+  降级结果照常成为当前快照。
+- **面板表达**：顶部降级条（受影响生态 + 原因 + 「该生态未联网核对，不计入冲突/待核验结论」）、
+  受影响生态分块头的「降级 · N 项未核对」标记、依赖风险区的「不含未核对生态」标注；
+  「未检查：…」提示行保留，同一条 skipped 原因不会在降级条里重复出现。
+- **快速失败**：pip 镜像不可达时先做 ≤8 s 可达性预检，直接跳过两次长超时尝试并写入
+  `skipped`（统一措辞「<生态>: <原因>，未核对最新版本」），一次检查从约 10 分钟降到 ≤90 s；
+  `/status.running.phase/stage` 可看到 `brew-update → pip-outdated → pip-mirror-fallback` 的真实阶段标记。
+- **导出**：Markdown 报告在「未检查项与降级说明」下新增「降级项（N）」明细，并注明未核对生态不计入结论。
+
+## 展示元数据（Plugins 页）
+
+插件包随附展示元数据，DSH 的 Plugins 页据此显示标题、描述与图标：
+
+| 文件 / 字段 | 内容 |
+|---|---|
+| `dsh/package.json` → `exports["./locale/*.json"]` | `./locale/*.json`（zh/en 两套） |
+| `dsh/package.json` → `exports["./icon"]` | `./icon.svg` |
+| `dsh/package.json` → `files` | 含 `locale` 与 `icon.svg`（随 npm 包发布） |
+| `locale/zh.json` / `locale/en.json` | `meta.title`（`CLI Doctor`）与 `meta.description`（与当前能力一致的只读说明；英文 sentence case） |
+| `icon.svg` | 单色终端图标，≤256 KiB |
+
+未设置 `meta.detail`，详情沿用本 README。`npm pack --dry-run` 会核对 locale/icon 确实进入发布包；
+安装时无需构建。修改 `meta.description` 时必须与实际能力一致（插件只读、缓存、过期自动检查、
+可取消、复制报告、汇总卡筛选），不得写未实现的功能。
 
 ## 开发
 

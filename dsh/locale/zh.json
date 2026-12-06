@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "CLI Doctor",
+    "description": "只读体检本机 CLI 工具链（Homebrew、npm 全局、pip、Rust/Bun/uv 与自更新工具）：列出已装版本，标出可用更新与依赖影响，结果缓存在本机并在过期时自动复查，可取消，也可一键复制报告交给 AI。只报告，不执行任何升级。"
+  }
+}

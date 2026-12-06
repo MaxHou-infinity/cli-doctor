@@ -144,6 +144,19 @@ const GOOD_REPORT = {
   },
 }
 
+/** v2.9 degraded entries covering latest-unchecked / dependency-unchecked / skipped. */
+const DEGRADED_ENTRIES = [
+  { manager: 'python_pip', reason: 'latest-unchecked', detail: '未核对最新版本（主源或镜像不可达：https://pypi.tuna.tsinghua.edu.cn/simple）' },
+  { manager: 'python_pip', reason: 'dependency-unchecked', detail: '依赖影响检查未完成（dependency_checked=false）' },
+  { manager: 'homebrew', reason: 'skipped', detail: 'Homebrew: brew outdated 失败，未核对最新版本' },
+]
+
+/** GOOD_REPORT plus the skipped line the host also repeats as a degraded entry. */
+const DEGRADED_REPORT = {
+  ...GOOD_REPORT,
+  skipped: ['Homebrew: brew outdated 失败，未核对最新版本'],
+}
+
 const MALFORMED_REPORT = {
   managers: { homebrew: { tools: null, deps: 'nope' }, npm_global: 7 },
   skipped: 42,
@@ -835,6 +848,134 @@ try {
   try { fallbackJson = JSON.parse(String(jsonFallbackArea?.value ?? '')) } catch { fallbackJson = null }
   truthy('the fallback textarea carries the raw JSON', fallbackJson !== null && JSON.stringify(fallbackJson) === JSON.stringify(GOOD_REPORT), '')
   setClipboard(clipboardSuccess())
+  await panel.unmount()
+
+
+  /* ============ 6f. degraded visibility (v2.9) ========================= */
+  section('6f. degraded visibility: banner, block marks, risk annotation, skipped dedupe')
+  resetRoutes()
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
+    ok: true,
+    snapshot: {
+      checkedAt: new Date(Date.now() - 2 * 60 * 1000).toISOString(),
+      mode: 'full',
+      elapsedMs: 19000,
+      ageMs: 2 * 60 * 1000,
+      stale: false,
+      summary: { ...summaryOf(DEGRADED_REPORT), degraded: DEGRADED_ENTRIES, degradedCount: 3 },
+      report: DEGRADED_REPORT,
+    },
+    busy: false,
+    cache: { ttlMs: TTL_MS, autoCheck: false },
+    degradedRun: null,
+  }))
+  moduleA = loadBundleModule()
+  panel = await mountPanel(moduleA)
+  await settle()
+  const degradedBanner = panel.container.querySelector('[data-dsh-cli-doctor-degraded]')
+  truthy('the degraded banner is rendered when degradedCount > 0', degradedBanner !== null, panel.container.textContent.slice(0, 400))
+  eq('the degraded banner is a status region', 'status', degradedBanner?.getAttribute('role'))
+  truthy('the banner title counts the degraded entries', (degradedBanner?.textContent ?? '').includes('降级提示') && (degradedBanner?.textContent ?? '').includes('3 项核对未完成'), degradedBanner?.textContent ?? '')
+  truthy('the banner explains the unverified ecosystems', (degradedBanner?.textContent ?? '').includes('该生态未联网核对，不计入冲突/待核验结论'), degradedBanner?.textContent ?? '')
+  const degradedItems = [...(degradedBanner?.querySelectorAll('li') ?? [])]
+  eq('the banner lists the three degraded entries', 3, degradedItems.length)
+  const bannerText = degradedBanner?.textContent ?? ''
+  eq('the skipped line is deduplicated inside the banner', 1, bannerText.split('Homebrew: brew outdated 失败，未核对最新版本').length - 1)
+  truthy('the banner localizes latest-unchecked', bannerText.includes('未联网核对最新版本'), bannerText)
+  truthy('the banner localizes dependency-unchecked', bannerText.includes('依赖关系未检查'), bannerText)
+  truthy('the banner shows the host detail', bannerText.includes('pypi.tuna.tsinghua.edu.cn'), bannerText)
+  const blockMarks = [...panel.container.querySelectorAll('[data-dsh-cli-doctor-degraded-block]')]
+  eq('affected ecosystem blocks carry a degraded mark', 2, blockMarks.length)
+  const markKeys = blockMarks.map((element) => element.getAttribute('data-dsh-cli-doctor-degraded-block')).sort().join(',')
+  eq('the marks cover python_pip and homebrew', 'homebrew,python_pip', markKeys)
+  truthy('the python block mark counts its entries', blockMarks.some((element) => (element.textContent ?? '').includes('降级 · 2 项未核对')), blockMarks.map((element) => element.textContent).join(' | '))
+  const riskAnnotation = panel.container.querySelector('[data-dsh-cli-doctor-degraded-risk]')
+  truthy('the dependency risk bar is annotated', riskAnnotation !== null, panel.container.textContent.slice(0, 400))
+  truthy('the risk annotation says unverified ecosystems are excluded', (riskAnnotation?.textContent ?? '').includes('不含未核对生态'), riskAnnotation?.textContent ?? '')
+  truthy('the separate skipped line is preserved', (panel.container.textContent ?? '').includes('未检查：') && (panel.container.textContent ?? '').includes('Homebrew: brew outdated 失败'), panel.container.textContent.slice(0, 500))
+  truthy('the summary cards keep their global counts', (summaryButton(panel.container, '已发现工具')?.textContent ?? '').includes('5'), summaryButton(panel.container, '已发现工具')?.textContent ?? '')
+  await panel.unmount()
+
+  /* ============ 6g. degradedRun notice (v2.9) ============================ */
+  section('6g. degradedRun: the protected healthy snapshot shows a notice')
+  resetRoutes()
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
+    ok: true,
+    snapshot: {
+      checkedAt: new Date(Date.now() - 3 * 60 * 1000).toISOString(),
+      mode: 'full',
+      elapsedMs: 1234,
+      ageMs: 3 * 60 * 1000,
+      stale: false,
+      summary: { ...summaryOf(GOOD_REPORT), degraded: [], degradedCount: 0 },
+      report: GOOD_REPORT,
+    },
+    busy: false,
+    cache: { ttlMs: TTL_MS, autoCheck: false },
+    degradedRun: { checkedAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(), degraded: DEGRADED_ENTRIES },
+  }))
+  moduleA = loadBundleModule()
+  panel = await mountPanel(moduleA)
+  await settle()
+  const degradedRunNotice = panel.container.querySelector('[data-dsh-cli-doctor-degraded-run]')
+  truthy('a protected healthy snapshot renders the degradedRun notice', degradedRunNotice !== null, panel.container.textContent.slice(0, 400))
+  truthy('the notice explains the older complete result is displayed', (degradedRunNotice?.textContent ?? '').includes('最近一次检查已降级') && (degradedRunNotice?.textContent ?? '').includes('上一次完整结果'), degradedRunNotice?.textContent ?? '')
+  eq('the healthy snapshot itself renders no degraded banner', null, panel.container.querySelector('[data-dsh-cli-doctor-degraded]'))
+  truthy('the healthy report still renders', panel.container.textContent.includes('Homebrew'), '')
+  await panel.unmount()
+
+  /* ============ 6h. degraded tolerance (v2.9) =========================== */
+  section('6h. degraded payload tolerance')
+  resetRoutes()
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
+    ok: true,
+    snapshot: {
+      checkedAt: new Date().toISOString(),
+      mode: 'full',
+      elapsedMs: 100,
+      ageMs: 0,
+      stale: false,
+      summary: { ...summaryOf(GOOD_REPORT), degraded: [{ manager: 'python_pip', detail: '字段缺损但可用' }], degradedCount: 1 },
+      report: GOOD_REPORT,
+    },
+    busy: false,
+    cache: { ttlMs: TTL_MS, autoCheck: false },
+    degradedRun: { checkedAt: 42, degraded: 'nope' },
+  }))
+  moduleA = loadBundleModule()
+  panel = await mountPanel(moduleA)
+  await settle()
+  const partialBanner = panel.container.querySelector('[data-dsh-cli-doctor-degraded]')
+  truthy('a degraded entry missing its reason still renders', partialBanner !== null, panel.container.textContent.slice(0, 400))
+  truthy('the unknown reason falls back to 未完成核对', (partialBanner?.textContent ?? '').includes('未完成核对'), partialBanner?.textContent ?? '')
+  eq('a malformed degradedRun is ignored', null, panel.container.querySelector('[data-dsh-cli-doctor-degraded-run]'))
+  await panel.unmount()
+
+  resetRoutes()
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.3.0', busy: false }))
+  route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
+    ok: true,
+    snapshot: {
+      checkedAt: new Date().toISOString(),
+      mode: 'full',
+      elapsedMs: 100,
+      ageMs: 0,
+      stale: false,
+      summary: { ...summaryOf(GOOD_REPORT), degraded: 'broken', degradedCount: '3' },
+      report: { ...GOOD_REPORT, degraded: 'broken' },
+    },
+    busy: false,
+    cache: { ttlMs: TTL_MS, autoCheck: false },
+    degradedRun: null,
+  }))
+  moduleA = loadBundleModule()
+  panel = await mountPanel(moduleA)
+  await settle()
+  truthy('a non-array degraded summary never crashes the panel', panel.container.textContent.includes('Homebrew'), panel.container.textContent.slice(0, 400))
+  eq('a non-array degraded summary renders no banner', null, panel.container.querySelector('[data-dsh-cli-doctor-degraded]'))
   await panel.unmount()
 
   /* ============ 7. cancel =============================================== */

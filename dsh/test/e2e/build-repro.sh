@@ -10,7 +10,9 @@
 #   3. a second build is idempotent (no rewrite, no new diff);
 #   4. `git status --porcelain` gains no entry;
 #   5. `node scripts/sync-shared.mjs --check` passes;
-#   6. with --with-tests, `npm test` (the package's own suite) passes.
+#   6. with --with-tests, `npm test` (the package's own suite) passes;
+#   7. `npm pack --dry-run` ships the committed client, vendored checks, locale
+#      metadata and the icon (CONTRACT §v2.11), and nothing from test/scripts.
 
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
@@ -42,14 +44,12 @@ for f in lib/client.js bin/check.js bin/python_dependency_audit.py bin/package.j
   fi
 done
 
-# Set EXPECTED_CLIENT_SHA256 to pin the reviewed artifact; both builds below must
-# reproduce exactly this value.
-if [ -n "${EXPECTED_CLIENT_SHA256:-}" ]; then
-  CLIENT_SHA="$(shasum -a 256 "$PKG_DIR/lib/client.js" | cut -d' ' -f1)"
-  assert_eq "lib/client.js sha256 matches the reviewed artifact" "$EXPECTED_CLIENT_SHA256" "$CLIENT_SHA"
-else
-  skip "EXPECTED_CLIENT_SHA256 not set; artifact identity only checked for stability"
-fi
+# Pin the reviewed client artifact. The default below is the shipped v0.3.0
+# client; update it after a reviewed build:
+#   cd dsh && npm run build && shasum -a 256 lib/client.js
+EXPECTED_CLIENT_SHA256="${EXPECTED_CLIENT_SHA256:-32baee68c8be9ac55891131b9bf25ee2d3e4f3aa743b38e529c6aae956a5cc46}"
+CLIENT_SHA="$(shasum -a 256 "$PKG_DIR/lib/client.js" | cut -d' ' -f1)"
+assert_eq "lib/client.js sha256 matches the reviewed artifact" "$EXPECTED_CLIENT_SHA256" "$CLIENT_SHA"
 
 hdr "1. npm run build"
 ( cd "$PKG_DIR" && npm run build ) >"$LOGDIR/build-1.log" 2>&1
@@ -113,5 +113,42 @@ if [ "$WITH_TESTS" -eq 1 ]; then
 else
   skip "npm test not run (pass --with-tests)"
 fi
+
+hdr "6. npm pack manifest (metadata + artifacts ship)"
+( cd "$PKG_DIR" && npm pack --dry-run --json ) >"$LOGDIR/pack-dry-run.json" 2>"$LOGDIR/pack-dry-run.err"
+PACK_RC=$?
+say "npm pack --dry-run exit=$PACK_RC"
+tail -3 "$LOGDIR/pack-dry-run.err"
+assert_eq "npm pack --dry-run exit code" "0" "$PACK_RC"
+node -e '
+  const fs = require("node:fs");
+  const raw = fs.readFileSync(process.argv[1], "utf8");
+  let parsed
+  try { parsed = JSON.parse(raw) } catch (error) { console.error(`npm pack output is not JSON: ${error.message}`); process.exit(1) }
+  const files = []
+  const collect = (entry) => {
+    if (entry && Array.isArray(entry.files)) {
+      for (const file of entry.files) if (file && typeof file.path === "string") files.push(file.path)
+    }
+  }
+  // npm 11 prints an object keyed by package name; older npm prints an array.
+  if (Array.isArray(parsed)) parsed.forEach(collect)
+  else if (parsed && typeof parsed === "object") Object.values(parsed).forEach(collect)
+  if (files.length === 0) { console.error("npm pack output carried no file list"); process.exit(1) }
+  process.stdout.write(files.join("\n"));
+' "$LOGDIR/pack-dry-run.json" >"$LOGDIR/pack-files.txt" 2>"$LOGDIR/pack-parse.err"
+PACK_PARSE_RC=$?
+say "packed files:"
+say "$(cat "$LOGDIR/pack-files.txt")"
+assert_eq "npm pack file list parsed" "0" "$PACK_PARSE_RC"
+for packed in lib/client.js bin/check.js bin/python_dependency_audit.py bin/package.json   cordis.patch.yml icon.svg locale/zh.json locale/en.json package.json src/host/index.js CONTRACT.md README.md; do
+  assert_contains "npm pack ships $packed" "$packed" "$LOGDIR/pack-files.txt"
+done
+if grep -qE '^(test|scripts)/' "$LOGDIR/pack-files.txt"; then
+  bad "npm pack unexpectedly ships test/ or scripts/"
+else
+  ok "npm pack ships no test/ or scripts/ files"
+fi
+assert_contains "npm pack ships the M4 locale directory" "locale/" "$LOGDIR/pack-files.txt"
 
 summary "build-repro"

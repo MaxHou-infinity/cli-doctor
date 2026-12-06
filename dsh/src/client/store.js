@@ -20,6 +20,7 @@
  */
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { cancelCheck, checkStatus, fetchHealth, fetchSnapshot, fetchStatus } from './api.js';
+import { normalizeDegraded, normalizeDegradedRun } from './view.js';
 
 /** Fallback snapshot TTL until the Host reports its own `cache.ttlMs` (12 h). */
 export const DEFAULT_TTL_MS = 12 * 60 * 60 * 1000;
@@ -53,6 +54,12 @@ const INITIAL_STATE = {
   attached: false,
   // Active summary-card filter (CONTRACT.md §v2.8); null = show everything.
   summaryFilter: null,
+  // Degraded-run visibility (CONTRACT.md §v2.9): normalized entries for the
+  // displayed report, the Host's degradedCount, and the degradedRun that means
+  // "the cached snapshot is the previous complete result".
+  degraded: [],
+  degradedCount: 0,
+  degradedRun: null,
 };
 
 let state = { ...INITIAL_STATE };
@@ -197,10 +204,19 @@ export function startRun(options = {}) {
       const result = await checkStatus({ mode, force });
       if (!isCurrent(runGeneration)) return state;
       const checkedAt = result.checkedAt || new Date().toISOString();
+      const runDegraded = normalizeDegraded(
+        result.degraded && result.degraded.length ? result.degraded : result.report && result.report.degraded,
+      );
+      const runDegradedCount = isFiniteNumber(result.degradedCount)
+        ? Math.max(0, result.degradedCount)
+        : runDegraded.length;
       setState({
         phase: 'done',
         report: result.report,
         checkedAt,
+        degraded: runDegraded,
+        degradedCount: runDegradedCount,
+        degradedRun: null,
         elapsedMs: result.elapsedMs,
         mode: result.mode || mode,
         busy: false,
@@ -366,6 +382,11 @@ async function runBootstrap(gen) {
   if (snapshot && snapshot.report && typeof snapshot.report === 'object' && !state.report) {
     const checkedAt = typeof snapshot.checkedAt === 'string' && snapshot.checkedAt ? snapshot.checkedAt : null;
     const ageMs = isFiniteNumber(snapshot.ageMs) ? Math.max(0, snapshot.ageMs) : ageOfTimestamp(checkedAt);
+    const summary = snapshot.summary && typeof snapshot.summary === 'object' ? snapshot.summary : null;
+    const summaryDegraded = normalizeDegraded(summary && summary.degraded);
+    const reportDegraded = summaryDegraded.length ? summaryDegraded : normalizeDegraded(snapshot.report.degraded);
+    const hostDegradedCount = summary && isFiniteNumber(summary.degradedCount) ? Math.max(0, summary.degradedCount) : null;
+    const degradedCount = Math.max(hostDegradedCount === null ? 0 : hostDegradedCount, reportDegraded.length);
     setState({
       phase: 'done',
       report: snapshot.report,
@@ -374,11 +395,27 @@ async function runBootstrap(gen) {
       elapsedMs: isFiniteNumber(snapshot.elapsedMs) ? snapshot.elapsedMs : null,
       snapshotAgeMs: ageMs,
       stale: snapshot.stale === true || (ageMs !== null && ageMs > ttlMs),
+      degraded: reportDegraded,
+      degradedCount,
+      degradedRun: normalizeDegradedRun(payload && payload.degradedRun),
     });
   } else if (snapshot && !state.report) {
     const checkedAt = typeof snapshot.checkedAt === 'string' && snapshot.checkedAt ? snapshot.checkedAt : null;
     const ageMs = isFiniteNumber(snapshot.ageMs) ? Math.max(0, snapshot.ageMs) : ageOfTimestamp(checkedAt);
-    if (ageMs !== null) setState({ snapshotAgeMs: ageMs, stale: ageMs > ttlMs });
+    const summary = snapshot.summary && typeof snapshot.summary === 'object' ? snapshot.summary : null;
+    const degraded = normalizeDegraded(summary && summary.degraded);
+    const hostDegradedCount = summary && isFiniteNumber(summary.degradedCount) ? Math.max(0, summary.degradedCount) : null;
+    setState({
+      snapshotAgeMs: ageMs !== null ? ageMs : state.snapshotAgeMs,
+      stale: ageMs !== null ? ageMs > ttlMs : state.stale,
+      degraded,
+      degradedCount: Math.max(hostDegradedCount === null ? 0 : hostDegradedCount, degraded.length),
+      degradedRun: normalizeDegradedRun(payload && payload.degradedRun),
+    });
+  } else if (payload) {
+    // A protected healthy snapshot may still carry the degraded run that just
+    // failed to replace it; surface that even before the report branch runs.
+    setState({ degradedRun: normalizeDegradedRun(payload.degradedRun) });
   }
 
   // A run started by a previous mount is still in flight; it will settle the

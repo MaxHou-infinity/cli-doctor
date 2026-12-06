@@ -9,7 +9,12 @@
  *   cli-doctor --fast         # 快速模式: 各管理器均跳过耗时网络刷新
  *   cli-doctor --pypi-index <url>   # 指定 pip 镜像(默认 pypi.org, 失败自动切 tuna)
  *
+ * 环境变量:
+ *   CLICHR_PIP_TIMEOUT_MS     # pip outdated 单次尝试超时(默认 90000，替代旧硬编码 300000)
+ *
  * 设计: 无第三方依赖，Node >= 18。全部检查只读；升级永远由用户决定。
+ * 快速失败: pip outdated 前先做索引可达性预检(≤8s)；不可达则跳过两次长超时尝试，
+ * 直接 latest_checked=false 并写 skipped 原因。任何"未联网/未核对"的失败都写 skipped。
  */
 'use strict';
 
@@ -36,6 +41,16 @@ function shOut(cmd, args, opts) {
   return r.code === 0 ? r.out : '';
 }
 
+/** 把一次命令失败压成一句可读的 skipped 原因（不含生态前缀）。 */
+function describeCommandFailure(label, r) {
+  if (!r) return `${label} 未执行`;
+  if (r.signal) return `${label} 超时或被信号 ${r.signal} 终止`;
+  const detail = (r.err || r.out || '').split('\n').map((s) => s.trim()).filter(Boolean)[0];
+  const code = r.code === null || r.code === undefined ? '未知' : r.code;
+  const base = `${label} 失败（退出码 ${code}）`;
+  return detail ? `${base}：${detail.slice(0, 120)}` : base;
+}
+
 function which(bin) {
   const r = sh('sh', ['-lc', `command -v "${bin}"`], { timeout: 5000 });
   return r.code === 0 && r.out ? r.out.split('\n')[0] : null;
@@ -45,14 +60,68 @@ function exists(p) { try { fs.accessSync(p); return true; } catch { return false
 
 function home() { return os.homedir(); }
 
-async function fetchText(url, timeoutMs = 8000) {
+/** 把一次 fetch 失败压成一句可读的 skipped 原因（不含生态前缀）。 */
+function describeFetchError(e, timeoutMs) {
+  const name = e && e.name;
+  if (name === 'AbortError' || name === 'TimeoutError') return `请求超时（>${timeoutMs}ms）`;
+  const cause = (e && e.cause) || {};
+  const causeMessage = String(cause.message || '');
+  const code = cause.code || cause.errno
+    || (causeMessage.match(/\b(E[A-Z0-9_]{3,})\b/) || [])[1] || '';
+  const known = {
+    ECONNREFUSED: '连接被拒绝',
+    ENOTFOUND: 'DNS 解析失败',
+    EAI_AGAIN: 'DNS 解析失败',
+    ETIMEDOUT: '连接超时',
+    ECONNRESET: '连接被重置',
+    EHOSTUNREACH: '主机不可达',
+    ENETUNREACH: '网络不可达',
+    CERT_HAS_EXPIRED: 'TLS 证书已过期',
+    DEPTH_ZERO_SELF_SIGNED_CERT: 'TLS 自签名证书',
+    UNABLE_TO_VERIFY_LEAF_SIGNATURE: 'TLS 证书校验失败',
+  };
+  if (code && known[code]) return `${known[code]}（${code}）`;
+  if (code) return `连接失败（${code}）`;
+  return `连接失败（${(causeMessage || (e && e.message) || '未知错误').slice(0, 80)}）`;
+}
+
+/** 抓取文本，失败时带回原因（供 skipped 文案使用）；原先的 fetchText 已并入本函数。 */
+async function fetchDetailed(url, timeoutMs = 8000) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(url, { signal: ctrl.signal, redirect: 'follow' });
-    if (!res.ok) return null;
-    return await res.text();
-  } catch { return null; } finally { clearTimeout(t); }
+    if (!res.ok) return { text: null, reason: `HTTP ${res.status}` };
+    return { text: await res.text(), reason: null };
+  } catch (e) {
+    return { text: null, reason: describeFetchError(e, timeoutMs) };
+  } finally { clearTimeout(t); }
+}
+
+/**
+ * 索引可达性预检：只等响应头（simple 索引根正文可达数十 MB，必须立刻丢弃），
+ * 总预算 budgetMs 内先 GET、遇到"方法不被支持"再退回 HEAD。
+ * 返回 { ok, reason }；reason 用于 stderr 阶段标记与 skipped 文案。
+ */
+async function probeIndex(url, budgetMs = PIP_INDEX_PROBE_MS) {
+  const deadline = Date.now() + budgetMs;
+  const attempt = async (method) => {
+    const remain = deadline - Date.now();
+    if (remain <= 0) return { ok: false, reason: `预检超时（>${budgetMs}ms）` };
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), remain);
+    try {
+      const res = await fetch(url, { method, signal: ctrl.signal, redirect: 'follow' });
+      try { if (res.body) await res.body.cancel(); } catch {}
+      if (res.ok) return { ok: true, reason: null };
+      return { ok: false, reason: `HTTP ${res.status}`, retryWithHead: [400, 403, 405, 406, 501].includes(res.status) };
+    } catch (e) {
+      return { ok: false, reason: describeFetchError(e, budgetMs) };
+    } finally { clearTimeout(t); }
+  };
+  const first = await attempt('GET');
+  if (first.ok || !first.retryWithHead) return first;
+  return attempt('HEAD');
 }
 
 function parseVersions(max) { // 简单数值/预发布友好的版本排序
@@ -115,6 +184,15 @@ function setImpact(tool, dependents, evidence, checked, extra = {}) {
 
 const TUNA_PYPI = 'https://pypi.tuna.tsinghua.edu.cn/simple';
 const PYPI = 'https://pypi.org/simple';
+
+// pip outdated 单次尝试超时：可用 env CLICHR_PIP_TIMEOUT_MS 覆盖（默认 90000，替代旧硬编码 300000）
+const PIP_TIMEOUT_MS = (() => {
+  const raw = Number.parseInt(process.env.CLICHR_PIP_TIMEOUT_MS, 10);
+  return Number.isFinite(raw) && raw > 0 ? raw : 90000;
+})();
+
+// pip outdated 之前的索引可达性预检总预算（≤8s，CONTRACT v2.10）
+const PIP_INDEX_PROBE_MS = 8000;
 
 // 无统一升级渠道、自带更新机制的工具（探测到才列出；可被用户配置扩展）
 const SELF_UPDATING = [
@@ -185,6 +263,9 @@ function collectHomebrew() {
   // name (cur) < latest  或  name cur < latest
   const outdatedResult = sh('brew', ['outdated', '--verbose'], { timeout: 60000 });
   const latestChecked = outdatedResult.code === 0;
+  if (!latestChecked) {
+    report.skipped.push(`Homebrew: ${describeCommandFailure('brew outdated', outdatedResult)}，未核对最新版本`);
+  }
   const outdatedRaw = latestChecked ? outdatedResult.out : '';
   const outdated = {}; // name -> {current, latest}
   for (const line of outdatedRaw.split('\n')) {
@@ -266,18 +347,27 @@ function collectNpm() {
   let outdatedRaw = '';
   let latestChecked = false;
   let outdatedCode = null;
+  let outdatedResult = null;
   if (!FLAGS.fast) {
-    const r = sh('npm', ['outdated', '-g', '--json=true'], { timeout: 60000 });
-    outdatedRaw = r.out; // npm outdated 退出码为 1 表示"有可升级"，stdout 仍有 JSON
-    outdatedCode = r.code;
-    latestChecked = r.code === 0 && !outdatedRaw;
+    outdatedResult = sh('npm', ['outdated', '-g', '--json=true'], { timeout: 60000 });
+    outdatedRaw = outdatedResult.out; // npm outdated 退出码为 1 表示"有可升级"，stdout 仍有 JSON
+    outdatedCode = outdatedResult.code;
+    latestChecked = outdatedResult.code === 0 && !outdatedRaw;
   }
   let outdated = {};
+  let outdatedUnparsable = false;
   if (outdatedRaw && (outdatedCode === 0 || outdatedCode === 1)) {
     try {
       outdated = JSON.parse(outdatedRaw) || {};
       latestChecked = true;
-    } catch { latestChecked = false; }
+    } catch { latestChecked = false; outdatedUnparsable = true; }
+  }
+  // 未联网/未核对：写明原因（原先只有"未安装"才写 skipped）
+  if (!FLAGS.fast && !latestChecked) {
+    const reason = outdatedUnparsable
+      ? 'npm outdated 输出无法解析为 JSON'
+      : describeCommandFailure('npm outdated', outdatedResult);
+    report.skipped.push(`npm: ${reason}，未核对最新版本`);
   }
 
   for (const name of Object.keys(installed)) {
@@ -337,7 +427,7 @@ function pythonBin() {
   return exe || p3;
 }
 
-function collectPython() {
+async function collectPython() {
   const py = pythonBin();
   if (!py) { report.skipped.push('Python/pip: python3 -m pip 不可用'); return; }
 
@@ -374,19 +464,42 @@ print(json.dumps({'installed': inst, 'cli': cli}))
     mirrorUsed = '未检查(--fast，需联网核对)';
   } else {
     process.stderr.write('[pip] 正在比对已装包与镜像上的最新版本（241+ 包，需 1~3 分钟）...\n');
+    process.stderr.write(`[pip] 单次尝试超时 ${PIP_TIMEOUT_MS}ms（env CLICHR_PIP_TIMEOUT_MS 可调）\n`);
     const runOutdated = (idx) => {
-      const r = sh(py, ['-m', 'pip', 'list', '--outdated', '--format=json', '-i', idx, '--timeout', '20', '--retries', '0'], { timeout: 300000 });
-      if (r.code !== 0) return null;
-      try { return JSON.parse(r.out); } catch { return null; }
+      const r = sh(py, ['-m', 'pip', 'list', '--outdated', '--format=json', '-i', idx, '--timeout', '20', '--retries', '0'], { timeout: PIP_TIMEOUT_MS });
+      if (r.code !== 0) return { list: null, reason: describeCommandFailure('pip list --outdated', r) };
+      try { return { list: JSON.parse(r.out), reason: null }; } catch { return { list: null, reason: 'pip list --outdated 输出无法解析为 JSON' }; }
     };
-    outdated = runOutdated(index);
-    if (!outdated && index !== TUNA_PYPI) {
-      process.stderr.write('[pip] 主源失败，切换清华镜像重试...\n');
-      mirrorUsed = TUNA_PYPI;
-      outdated = runOutdated(TUNA_PYPI);
+    // 索引可达性预检（≤8s）：不可达就跳过两次长超时尝试，直接快速失败
+    process.stderr.write(`[pip] 预检索引可达性（≤${PIP_INDEX_PROBE_MS / 1000}s）: ${index}\n`);
+    const indexProbe = await probeIndex(index);
+    if (!indexProbe.ok) {
+      process.stderr.write(`[pip] 索引不可达（${index}：${indexProbe.reason}），跳过版本比对\n`);
+      report.skipped.push(`Python/pip: 索引不可达（${index}），未核对最新版本`);
+    } else {
+      const primary = runOutdated(index);
+      outdated = primary.list;
+      let failure = primary.reason;
+      if (!outdated && index !== TUNA_PYPI) {
+        process.stderr.write('[pip] 主源失败，切换清华镜像重试...\n');
+        // 镜像同样先预检，避免再白等一次长超时
+        const mirrorProbe = await probeIndex(TUNA_PYPI);
+        if (!mirrorProbe.ok) {
+          process.stderr.write(`[pip] 镜像索引不可达（${TUNA_PYPI}：${mirrorProbe.reason}），跳过重试\n`);
+          failure = `${failure}；镜像索引不可达（${TUNA_PYPI}：${mirrorProbe.reason}）`;
+        } else {
+          mirrorUsed = TUNA_PYPI;
+          const mirror = runOutdated(TUNA_PYPI);
+          outdated = mirror.list;
+          if (!outdated) failure = `${failure}；镜像比对失败（${mirror.reason}）`;
+        }
+      }
+      latestChecked = Array.isArray(outdated);
+      if (!latestChecked) {
+        outdated = [];
+        report.skipped.push(`Python/pip: ${failure}，未核对最新版本`);
+      }
     }
-    latestChecked = Array.isArray(outdated);
-    if (!latestChecked) outdated = [];
   }
 
   const byName = {};
@@ -496,8 +609,9 @@ async function collectRustBunUv() {
     const cur = shOut('bun', ['--version'], { timeout: 8000 });
     let latest = null;
     if (!FLAGS.fast) {
-      const t = await fetchText('https://registry.npmjs.org/bun/latest', 6000);
-      if (t) { try { latest = JSON.parse(t).version; } catch {} }
+      const r = await fetchDetailed('https://registry.npmjs.org/bun/latest', 6000);
+      if (r.text) { try { latest = JSON.parse(r.text).version; } catch {} }
+      else report.skipped.push(`Bun: registry.npmjs.org 不可达（${r.reason}），未核对最新版本`);
     }
     m.tools.push({
       name: 'bun', current: cur || '未知', latest, outdated: latest ? gtVer(latest, cur || '0') : null,
@@ -511,7 +625,13 @@ async function collectRustBunUv() {
   if (uv) {
     const curRaw = shOut('uv', ['--version'], { timeout: 8000 });
     const cur = (curRaw.match(/uv ([\d.]+)/) || [])[1] || curRaw;
-    let latest = FLAGS.fast ? null : await latestFromMirror('uv');
+    const uvFailures = [];
+    let latest = null;
+    if (!FLAGS.fast) {
+      const r = await latestFromMirror('uv');
+      latest = r.latest;
+      if (r.reason) uvFailures.push(r.reason);
+    }
     m.tools.push({
       name: 'uv', current: cur || '未知', latest, outdated: latest ? gtVer(latest, cur || '0') : null,
       upgrade_cmd: 'uv self update', category: 'uv',
@@ -520,12 +640,21 @@ async function collectRustBunUv() {
     for (const line of toolRaw.split('\n')) {
       const mm = line.match(/^(\S+)\s+v([\d.]+[^\s]*)/);
       if (!mm) continue;
-      let latest2 = FLAGS.fast ? null : await latestFromMirror(mm[1]);
+      let latest2 = null;
+      if (!FLAGS.fast) {
+        const r = await latestFromMirror(mm[1]);
+        latest2 = r.latest;
+        if (r.reason) uvFailures.push(r.reason);
+      }
       m.tools.push({
         name: `uv-tool:${mm[1]}`, current: mm[2], latest: latest2,
         outdated: latest2 ? gtVer(latest2, mm[2]) : null,
         upgrade_cmd: `uv tool upgrade ${mm[1]}`, category: 'uv tools',
       });
+    }
+    if (uvFailures.length) {
+      const more = uvFailures.length > 1 ? ` 等 ${uvFailures.length} 项` : '';
+      report.skipped.push(`uv: 最新版本查询失败（${uvFailures[0]}${more}），未核对最新版本`);
     }
   } else {
     report.skipped.push('uv: 未安装');
@@ -537,11 +666,20 @@ async function collectRustBunUv() {
   report.managers.rust_bun_uv = m;
 }
 
+/**
+ * 从 PyPI 主源/清华镜像查某包的最新版本。
+ * 返回 { latest, reason }：reason 仅在"两个源都没取到页面"（未联网）时给出，
+ * 取到页面但没有匹配版本（包名不在该源）不算未核对。
+ */
 async function latestFromMirror(pkg) {
+  let lastReason = null;
+  let fetched = false;
   // 优先 PyPI 主源，其次清华镜像
   for (const base of [PYPI, TUNA_PYPI]) {
-    const html = await fetchText(`${base}/${pkg}/`, 7000);
-    if (!html) continue;
+    const r = await fetchDetailed(`${base}/${pkg}/`, 7000);
+    if (!r.text) { lastReason = r.reason; continue; }
+    fetched = true;
+    const html = r.text;
     const vers = new Set();
     const re = new RegExp(pkg.replace(/[-_]/g, '[-_]') + '[-_](\\d+\\.\\d+[\\d.]*(?:[ab]\\d+|\\.post\\d+)?)', 'g');
     let mm;
@@ -549,10 +687,10 @@ async function latestFromMirror(pkg) {
     if (vers.size) {
       let max = null;
       for (const v of vers) if (!max || gtVer(v, max)) max = v;
-      return max;
+      return { latest: max, reason: null };
     }
   }
-  return null;
+  return { latest: null, reason: fetched ? null : (lastReason || '索引不可达') };
 }
 
 /* ---- 无统一升级渠道的 CLI ---- */
@@ -705,7 +843,7 @@ function markdown() {
   const t0 = Date.now();
   collectHomebrew();
   collectNpm();
-  collectPython();
+  await collectPython();
   await collectRustBunUv();
   collectSelfUpdating();
   report.elapsed_ms = Date.now() - t0;
