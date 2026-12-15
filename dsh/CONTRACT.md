@@ -403,3 +403,46 @@ operational_review }`。**渲染必须对未知字段/null 宽容**：任何字�
 - **不做**：后台/定时检查（用户决定保持手动）；执行升级；"交给 Agent 执行"入口；`require` 任何 Harness Client 包（primitives 等）；抢占 `sidebar.toggle.badge`；虚拟化。
 - 版本：四处（`package.json` / `SKILL.md` / `plugin.json` / `dsh/package.json`）联动 bump 到 **0.4.0**，CHANGELOG 的「未发布（M1–M4）」段改为正式 `## 0.4.0` 并补 N1–N7 条目。
 - 验收：`cd dsh && npm run verify` 全绿；e2e 9/9（rc.5）；`codex-decouple` 全绿；`npm pack --dry-run` 清单含新增文件且不含 test/scripts；`EXPECTED_CLIENT_SHA256` 更新为最终产物。
+
+---
+
+## v3 增补（2026-12-15）— 从诊断到行动方案
+
+> 本节优先于上文冲突处；未提及的既有契约继续有效。红线不变：**只读、不执行升级、不提供交给 Agent 执行升级的入口、客户端仅 require `react` / `react/jsx-runtime`、不声明 `@deepseek-ai/dsh*` peerDependencies。**
+
+### v3.1 客户端行动方案
+
+- 新增纯模块 `dsh/src/client/plan.js`（无 React、无 DOM、无网络、无副作用），导出：
+  - `PLAN_BUCKETS = ['blocked','safe','review','unknown']`。
+  - `buildActionPlan(report, dict)`：只遍历工具层（依赖层不生成升级命令），复用 `groupReport` / `recommendationFor` / `statusFor` 的判定，按 recommendation tone 分组：`recommended → safe`、`blocked → blocked`、`review → review`、`unknown → unknown`；`steady` 不入组。返回 `{buckets, counts:{blocked,safe,review,unknown,total}, primary, dependencyRisks, dependencyRiskCount, conflictCount, uncertainCount}`。
+    - `primary` 优先级：blocked > safe > review > unknown > `done`（无行动）。
+    - 每个工具条目字段：`key`（`manager:name`，重名追加 `#n`）、`manager`、`name`、`current`、`latest`、`status`、`statusTone`、`recommendation`、`recommendationTone`、`rationale`、`command`、`showCommand`、`majorJump`。
+    - `showCommand` 必须同时满足：存在 `upgrade_cmd`、`outdated === true`、`!candidateBelowCurrent(item)`、`recommendationTone !== 'blocked'`；仅 `safe` 桶在 UI / Markdown 中展示命令。
+    - `dependencyRisks` 为依赖层 `impact.conflicts.length > 0 || impact.uncertain.length > 0` 的条目：`{key,manager,name,current,latest,conflicts,uncertain}`；`conflictCount` 统计有冲突的依赖数，`uncertainCount` 统计有待核验项依赖数，`dependencyRiskCount` 为去重后的风险依赖数。
+    - 对 `null` / 损坏 / 缺失字段宽容；空报告返回空桶、全零计数、`primary:'done'`。
+  - `buildActionPlanMarkdown(report, meta)`：固定包含标题、只读声明、插件版本/检查时间/模式/耗时（有则输出）、快速档/过期/降级/受保护降级 run 警示、下一步结论、四段分组、依赖风险、执行后复验与数据来源。只对 safe 且 `showCommand` 的条目输出「命令（仅人工核对）：`…`」；阻塞组不得导出命令；已是最新工具不得出现在方案中。全部固定句走字典，`dict` 默认 zh 且必须支持 en。
+- 面板在汇总区之后（工具栏之前）新增两个 `div` 区域（不要使用 `<section>` / `<h3>` / `<h4>`，以免改变既有列表查询与生态分块选择器）：
+  - **决策简报** `data-dsh-cli-doctor-brief`：显示 `plan.brief.title`、按 `primary` 的标题与说明、非零桶的计数 chip（`data-dsh-cli-doctor-brief-chip="<bucket>"`）。按钮「查看行动方案 / 收起行动方案」带 `aria-expanded`，控制 store 的 `planOpen`。
+  - **行动方案**（`planOpen === true` 才渲染）`data-dsh-cli-doctor-plan`：四个桶区块 `data-dsh-cli-doctor-plan-section="<bucket>"`，每条目 `data-dsh-cli-doctor-plan-entry="<bucket>"` 与 `data-dsh-cli-doctor-plan-key`，依赖风险项 `data-dsh-cli-doctor-plan-dependency`。安全且 `showCommand` 的条目显示 `<code>` 命令和「复制命令」；阻塞/人工核验/待核验组绝不显示命令。`planOpen` 为 true 时快速档/过期/降级/降级 run 警示必须可见。顶部「复制行动方案」走既有剪贴板 seam，kind 为 `plan`，失败进入既有只读 textarea 降级并显示 `copy.kind.plan`。
+- `store.js` 新增 `planOpen:false` 初始状态与 `setPlanOpen(value)`；`planOpen` 与其它 UI 状态一样跨挂载保留，`resetStore()` / dispose 后复位。决策简报和行动方案的高度、按钮和标题不得把面板变成第二滚动容器；唯一滚动容器仍是 `data-dsh-cli-doctor-scroll`。
+- `view.js` 的既有 `recommendationFor` / `statusFor` / `summarize` 语义与数量口径不变；新增 plan 模块不得复制或悄悄改变这些判定。
+- zh/en 字典必须键集相同且非空；新增 `plan.*` 与 `copy.kind.plan`。
+
+### v3.2 `cli_doctor_report` 的只读计划投影
+
+- `TOOL_PARAMETERS` 在原有 `includeDetails` 之外新增可选 `includePlan: boolean`，`additionalProperties:false` 保持。未传 / 非 true 时输出与 0.4.0 完全兼容，不出现 `plan` 键。
+- `includePlan:true` 时，规范输出新增 `plan` 对象，schema 为：
+  - `counts: {blocked, safe, review, unknown, dependencyRisks}`（完整计数，不受名单截断影响）；
+  - `blocked` / `safe` / `review` / `unknown`：工具名字符串数组，每组最多 **30** 个；超出时继续计数并将 `truncated:true`；
+  - `truncated: boolean`。
+  - 分组按 Host 的 `recommendationTone`（与客户端同义，仅工具层），`steady` 不入组；`dependencyRisks` 统计依赖冲突或待核验的依赖数；重名工具名按 `#2` 区分。
+  - **不得包含 `upgrade_cmd` 或任何命令文本**；工具描述说明命令只能让用户打开面板复制。
+- `execute` 在无快照 / 异常 catch 路径下：请求了 `includePlan` 也要返回全零的空 plan（不省略 `plan` 键）；任何情况下都不 spawn、不写盘、不抛未捕获异常。
+- `render` 在存在 `plan` 时追加「行动分组…」「可安全更新：…」「行动计划不含升级命令…」行，截断时提示打开面板；未请求 plan 时渲染文本不变。仍以「只读」与「不执行任何升级」收口，不得出现执行诱导。
+- 输出 schema 的 `plan` 属性可缺省（不在 `required` 列表中）；`available/checkedAt/ageMs/stale/mode/summary/degraded/degradedRun/hint` 的原有 required 不变。
+
+### v3.3 版本与验收
+
+- 四处版本联动到 **0.5.0**；CHANGELOG 增加 `## 0.5.0`；根 README / README.en 的「当前版本」同步从 0.3.0 更新为 0.5.0；`dsh/README.md` 与 locale 展示描述补行动方案。
+- `cd dsh && npm run verify` 全绿；既有 254 条测试不得回归，并新增 plan 纯函数 / Markdown / jsdom DOM / host agent plan 覆盖。
+- e2e：更新 `host-surfaces.mjs` 对 `includePlan` 的断言；在 **DSH 0.3.0-rc.2**（当前桌面运行时，使用 app 内 `runtime/cli/bin/dsh`）与既能跑的 0.2.2-rc.5 上均复跑真实 profile 阶段；`EXPECTED_CLIENT_SHA256` 更新为新 `lib/client.js`；`npm pack --dry-run` 仍为 12 个文件（新增 plan 模块已打进 `lib/client.js`，`src/client` 本就不单发；无 test/scripts/node_modules）。

@@ -1499,6 +1499,48 @@ try {
   truthy('fast-mode result carries a visible fast label', /快速|fast/i.test(panel.container.textContent), panel.container.textContent.slice(0, 400))
   await panel.unmount()
 
+  /* ============ 9b. decision brief + action plan ========================= */
+  section('9b. decision brief and action plan')
+  resetRoutes()
+  route('GET', '/api/cli-doctor/health', () => jsonResponse(200, { ok: true, version: '0.5.0', busy: false }))
+  route('GET', '/api/cli-doctor/snapshot', () => jsonResponse(200, {
+    ok: true,
+    snapshot: {
+      checkedAt: new Date().toISOString(),
+      mode: 'full',
+      elapsedMs: 1234,
+      ageMs: 0,
+      stale: false,
+      summary: summaryOf(COMMAND_REPORT),
+      report: COMMAND_REPORT,
+    },
+    busy: false,
+    cache: { ttlMs: TTL_MS, autoCheck: false },
+  }))
+  clipboardCaptured = null
+  setClipboard(clipboardSuccess())
+  moduleA = loadBundleModule()
+  panel = await mountPanel(moduleA)
+  await settle()
+  const brief = panel.container.querySelector('[data-dsh-cli-doctor-brief]')
+  truthy('a report renders the decision brief', brief !== null, 'no decision brief')
+  truthy('the brief names the first blocker', (brief?.textContent ?? '').includes('先处理 1 个阻塞项'), brief?.textContent ?? '')
+  eq('the plan starts collapsed', null, panel.container.querySelector('[data-dsh-cli-doctor-plan]'))
+  await click(findButton(panel.container, /查看行动方案/))
+  await settle()
+  const plan = panel.container.querySelector('[data-dsh-cli-doctor-plan]')
+  truthy('clicking the brief opens the action plan', plan !== null, 'no plan after click')
+  const safeSection = plan?.querySelector('[data-dsh-cli-doctor-plan-section="safe"]')
+  const blockedSection = plan?.querySelector('[data-dsh-cli-doctor-plan-section="blocked"]')
+  truthy('safe section shows the recommended tool and its command', (safeSection?.textContent ?? '').includes('brew upgrade alpha-rec'), safeSection?.textContent ?? '')
+  truthy('blocked section names the blocked tool', (blockedSection?.textContent ?? '').includes('beta-blocked'), blockedSection?.textContent ?? '')
+  truthy('blocked section never exposes its command', !(blockedSection?.textContent ?? '').includes('brew upgrade beta-blocked'), blockedSection?.textContent ?? '')
+  await click(findButton(panel.container, /复制行动方案/))
+  await settle()
+  truthy('copy action plan writes the Markdown plan', String(clipboardCaptured ?? '').startsWith('# CLI Doctor 行动方案'), String(clipboardCaptured ?? '').slice(0, 120))
+  truthy('the copied plan omits blocked commands', !(clipboardCaptured ?? '').includes('brew upgrade beta-blocked'), 'blocked command leaked into plan')
+  await panel.unmount()
+
   /* ============ 10. unmount leaves no timers ============================ */
   section('10. unmount leaves no live interval')
   await settle()

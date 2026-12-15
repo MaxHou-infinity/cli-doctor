@@ -8,7 +8,7 @@ Understand your CLI environment before you upgrade.
 
 `cli-doctor` is a macOS-first version checker for command-line tools and development environments. It inspects Homebrew, global npm packages, Python/pip, Rust, Bun, uv, and tools with their own update mechanisms. It distinguishes tools from their supporting libraries and produces reports for people or AI agents.
 
-Current version: **v0.3.0**. The Agent Skill, CLI, and Codex sidebar plugin share one version number. See [CHANGELOG.md](CHANGELOG.md) for release notes in Chinese.
+Current version: **v0.5.0**. The Agent Skill, CLI, Codex sidebar plugin, and DSH sidebar plugin share one version number. See [CHANGELOG.md](CHANGELOG.md) for release notes in Chinese.
 
 **It tells you what may need an update and what an upgrade could affect. You decide whether to upgrade.**
 
@@ -49,7 +49,7 @@ You need Node.js 18+, Git, and a Codex desktop version that supports plugin mark
 
 ## DSH sidebar: copy a prompt to install or update
 
-The same read-only diagnosis is available as a DeepSeek Harness (DSH) sidebar plugin named `dsh-cli-doctor`. Its source and engineering contract are in [dsh/](dsh/README.md) (documentation in Chinese). This installation is independent of the Codex plugin. The DSH implementation is contained in `dsh/` and does not modify the Codex adapter files, including `plugin.json`, `mcp.json`, `codex-server.js`, and `dashboard/`.
+The same read-only diagnosis is available as a DeepSeek Harness (DSH) sidebar plugin named `dsh-cli-doctor`. Its source and engineering contract are in [dsh/](dsh/README.md) (documentation in Chinese). Since 0.5.0, the panel includes a “Next step” decision brief and an expandable, copyable **action plan** (blockers / safe to update / manual review / target unverified); the `cli_doctor_report` tool also accepts `includePlan:true` to return grouped tool names to an agent (never commands). This installation is independent of the Codex plugin. The DSH implementation is contained in `dsh/` and does not modify the Codex adapter files, including `plugin.json`, `mcp.json`, `codex-server.js`, and `dashboard/`.
 
 Paste the entire prompt below into **any DSH conversation**. The agent uses `plugin_manager` to install and verify the plugin. Installation writes to the profile directory and requires approval.
 
@@ -66,7 +66,7 @@ Follow these steps in order and report the result of each:
 
 You can also install without an agent: enter `dsh-cli-doctor` under **Plugins → Add plugin** in the sidebar, or run `dsh plugin --profile <profile> add dsh-cli-doctor`. For local development, the plugin input also accepts the absolute path to `dsh/`. The npm package is prebuilt; installation does not run build scripts.
 
-The DSH sidebar plugin requires removal and reinstallation to update. The desktop app owns the `desktop` profile, and installation usually requires an app restart. The panel uses Chinese labels and runs `bin/check.js --json --no-update` only when you click the diagnostic button. It does not execute upgrades.
+The DSH sidebar plugin requires removal and reinstallation to update. The desktop app owns the `desktop` profile, and installation usually requires an app restart. The panel is localized (Chinese/English) and runs `bin/check.js --json --no-update` only when you click the diagnostic button. It does not execute upgrades.
 
 ## Install the Agent Skill in 30 seconds
 

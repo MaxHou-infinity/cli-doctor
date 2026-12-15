@@ -1929,8 +1929,9 @@ test('agent tool registers the documented read-only definition', () => {
 
   assert.equal(definition.parameters.type, 'object')
   assert.equal(definition.parameters.additionalProperties, false)
-  assert.deepEqual(Object.keys(definition.parameters.properties), ['includeDetails'])
+  assert.deepEqual(Object.keys(definition.parameters.properties), ['includeDetails', 'includePlan'])
   assert.equal(definition.parameters.properties.includeDetails.type, 'boolean')
+  assert.equal(definition.parameters.properties.includePlan.type, 'boolean')
   assert.equal(definition.parameters.required, undefined)
 
   const schema = definition.output.schema
@@ -1940,6 +1941,8 @@ test('agent tool registers the documented read-only definition', () => {
     assert.ok(schema.properties[key], `output schema missing ${key}`)
     assert.ok(schema.required.includes(key), `output schema must require ${key}`)
   }
+  assert.equal(schema.properties.plan.type, 'object')
+  assert.deepEqual(schema.properties.plan.required, ['counts', 'blocked', 'safe', 'review', 'unknown', 'truncated'])
   const rendered = definition.output.render({}, { available: false, hint: '请打开面板' })
   assert.equal(Array.isArray(rendered), true)
   assert.equal(rendered[0].type, 'text')
@@ -1963,6 +1966,9 @@ test('agent tool execute is read-only: no spawn, no disk write, never throws', a
   const detailed = await definition.execute({ includeDetails: true })
   assert.deepEqual(detailed.actionables, [])
   assert.equal('actionables' in (await definition.execute({})), false)
+  const planned = await definition.execute({ includePlan: true })
+  assert.deepEqual(planned.plan.counts, { blocked: 0, safe: 0, review: 0, unknown: 0, dependencyRisks: 0 })
+  assert.equal('plan' in (await definition.execute({})), false)
 })
 
 test('agent tool reports an unavailable snapshot with a panel hint', async () => {
@@ -2004,6 +2010,21 @@ test('agent tool reports the completed snapshot and actionable names', async () 
   assert.deepEqual(value.degraded, [])
   assert.equal(value.degradedRun, null)
   assert.deepEqual(value.actionables, ['safe-tool'])
+  const withPlan = await toolDefinitionOf(harness).execute({ includePlan: true })
+  assert.deepEqual(withPlan.plan, {
+    counts: { blocked: 0, safe: 1, review: 0, unknown: 1, dependencyRisks: 2 },
+    blocked: [],
+    safe: ['safe-tool'],
+    review: [],
+    unknown: ['unknown-tool'],
+    truncated: false,
+  })
+  assert.equal('command' in withPlan.plan, false)
+  assert.equal(JSON.stringify(withPlan.plan).includes('brew upgrade'), false, 'the plan never exposes upgrade commands')
+  const rendered = toolDefinitionOf(harness).output.render({}, withPlan)[0].text
+  assert.match(rendered, /行动分组：可安全更新 1/)
+  assert.match(rendered, /可安全更新：safe-tool/)
+  assert.match(rendered, /行动计划不含升级命令/)
 })
 
 test('agent tool marks a stale snapshot and asks for a panel refresh', async () => {
@@ -2034,6 +2055,26 @@ test('agent tool caps the actionable tool list at 50 names', async () => {
   assert.equal(value.summary.updateCount, 60)
   assert.equal(value.actionables.length, 50)
   assert.equal(value.actionables[0], 'action-00')
+})
+
+test('agent tool caps each plan bucket at 30 names and marks the list truncated', async () => {
+  const tools = Array.from({ length: 35 }, (_, index) => ({
+    name: `safe-${String(index).padStart(2, '0')}`,
+    current: '1.0.0',
+    latest: '1.1.0',
+    outdated: true,
+    impact: { checked: true, dependents: [], indirect: [], conflicts: [], uncertain: [] },
+  }))
+  const report = { generated_at: '2026-12-06T00:00:00Z', managers: { homebrew: { tools, deps: [] } } }
+  const spawnImpl = makeSpawn(child => { succeedWith(child, report) })
+  const harness = boot({ spawn: spawnImpl })
+  await request(harness.handler, makeReq({ method: 'POST', url: CHECK, headers: V2_HEADERS }))
+
+  const value = await toolDefinitionOf(harness).execute({ includePlan: true })
+  assert.equal(value.plan.counts.safe, 35)
+  assert.equal(value.plan.safe.length, 30)
+  assert.equal(value.plan.safe[0], 'safe-00')
+  assert.equal(value.plan.truncated, true)
 })
 
 test('agent tool surfaces a protected degraded run without spawning', async () => {

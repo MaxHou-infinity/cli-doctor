@@ -10,7 +10,7 @@
 
 `cli-doctor` 是一个优先支持 macOS 的 CLI 与开发环境版本体检工具：扫描 Homebrew、npm 全局包、Python/pip、Rust、Bun、uv 以及自更新工具，把“真正的工具”和“被工具带进来的依赖库”分开，并输出可供人阅读或 AI 解读的报告。
 
-当前版本 **v0.3.0**：Agent Skill、CLI 与 Codex 侧栏插件采用统一版本号。更新内容见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本 **v0.5.0**：Agent Skill、CLI、Codex 侧栏插件与 DSH 侧栏插件采用统一版本号。更新内容见 [CHANGELOG.md](CHANGELOG.md)。
 
 它只做一件重要的事：**先告诉你哪里可能需要升级、升级可能影响什么；不替你执行升级。**
 
@@ -49,7 +49,7 @@
 
 ## DSH 侧栏：复制提示词安装或更新
 
-同一份只读诊断能力也提供 DeepSeek Harness（DSH）的左侧边栏插件，包名 `dsh-cli-doctor`，源码与工程契约在 [dsh/](dsh/README.md)。它与上面的 Codex 插件是两种独立安装方式，互不影响：DSH 侧完全自包含在 `dsh/` 内，不改动 `plugin.json`、`mcp.json`、`codex-server.js`、`dashboard/` 等 Codex 适配文件。
+同一份只读诊断能力也提供 DeepSeek Harness（DSH）的左侧边栏插件，包名 `dsh-cli-doctor`，源码与工程契约在 [dsh/](dsh/README.md)。0.5.0 起，面板给出「下一步」决策简报和可展开、可复制的**行动方案**（阻塞项 / 可安全更新 / 需人工核验 / 目标待核验），`cli_doctor_report` 也可用 `includePlan:true` 为 Agent 返回分组工具名（不含命令）。它与上面的 Codex 插件是两种独立安装方式，互不影响：DSH 侧完全自包含在 `dsh/` 内，不改动 `plugin.json`、`mcp.json`、`codex-server.js`、`dashboard/` 等 Codex 适配文件。
 
 把下面整段提示词粘贴到 **DSH 任意对话**，Agent 会用 `plugin_manager` 安装并核对；安装需要写入 profile 目录，因此会请求一次批准。
 

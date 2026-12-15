@@ -72,10 +72,13 @@ say "stubs written"
 boot_with_stub() { # stub-file
   if [ -n "$SERVER_PID" ]; then cleanup; fi
   export CLI_DOCTOR_CHECK_PATH="$1"
-  "$DSH_BIN" --profile "$PROFILE" --port "$PORT" --no-open >"$LOGDIR/server-$(basename "$1").log" 2>&1 &
+  local log="$LOGDIR/server-$(basename "$1").log"
+  "$DSH_BIN" --profile "$PROFILE" --port "$PORT" --no-open >"$log" 2>&1 &
   SERVER_PID=$!
   unset CLI_DOCTOR_CHECK_PATH
-  wait_for_url "$BASE_URL/" 240
+  wait_for_url "$BASE_URL/" 240 || return 1
+  exchange_browser_session "$log" || say "  auth: continuing without a browser session (pre-auth runtime?)"
+  return 0
 }
 
 if boot_with_stub "$STUB_DIR/exit1.js"; then

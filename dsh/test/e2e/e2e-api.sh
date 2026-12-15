@@ -96,6 +96,7 @@ start_server() { # label [env assignments...]
   fi
   ok "web server ($label) answered on $BASE_URL"
   say "  server banner: $(grep -m1 -o 'dsh web: [^ ]*' "$log" || echo '(no banner line)')"
+  exchange_browser_session "$log" || say "  auth: continuing without a browser session (pre-auth runtime?)"
   return 0
 }
 
@@ -516,7 +517,7 @@ spawn_last_field() { # dotted expression evaluated against the last spawn record
 wait_busy() { # wanted tries
   local wanted="$1" tries="${2:-60}" i=0 busy=""
   while [ "$i" -lt "$tries" ]; do
-    curl -sS --max-time 5 -H 'sec-fetch-site: same-origin' -o "$LOGDIR/status-poll.body" \
+    curl -sS --max-time 5 -b "$E2E_COOKIE_JAR" -H 'sec-fetch-site: same-origin' -o "$LOGDIR/status-poll.body" \
       "$BASE_URL/api/cli-doctor/status" 2>/dev/null || true
     busy="$(json_get "$LOGDIR/status-poll.body" "busy" 2>/dev/null)"
     [ "$busy" = "$wanted" ] && return 0
@@ -529,7 +530,7 @@ wait_busy() { # wanted tries
 BG_PID=""
 bg_post() { # label path -- starts curl in the BACKGROUND and stores its pid in BG_PID
   local label="$1" path="$2"
-  curl -sS --max-time 600 -X POST -H 'sec-fetch-site: same-origin' \
+  curl -sS --max-time 600 -b "$E2E_COOKIE_JAR" -X POST -H 'sec-fetch-site: same-origin' \
     -o "$LOGDIR/$label.body" -w '%{http_code}' >"$LOGDIR/$label.status" 2>"$LOGDIR/$label.err" \
     "$BASE_URL$path" &
   BG_PID=$!
@@ -634,23 +635,40 @@ assert_json "empty history entries" "$LOGDIR/history-empty.body" "entries" "[]"
 
 # ------------------------------------------------------------- fence matrix
 hdr "9. access fence on the v2 routes"
-CODE="$(req check-bare POST /api/cli-doctor/check)"
-say "  body: $(cat "$LOGDIR/check-bare.body")"
-assert_eq "bare POST check status" "403" "$CODE"
-assert_json "bare POST check error" "$LOGDIR/check-bare.body" "error" "forbidden"
+if [ "${E2E_AUTH_GATE:-0}" = "1" ]; then
+  # DSH 0.3+ rejects unauthenticated requests before the plugin route. The
+  # plugin's own no-marker fence is still asserted with an authenticated
+  # session in 9b/9c (and remains covered by the Host unit tests).
+  CODE="$(req check-bare POST /api/cli-doctor/check --no-auth)"
+  say "  body: $(cat "$LOGDIR/check-bare.body")"
+  assert_eq "Host auth gate rejects unauthenticated POST check" "401" "$CODE"
+  for route in snapshot status history; do
+    CODE="$(req "fence-$route-bare" GET "/api/cli-doctor/$route" --no-auth)"
+    assert_eq "Host auth gate rejects unauthenticated GET /$route" "401" "$CODE"
+  done
+  CODE="$(req cancel-bare POST /api/cli-doctor/check/cancel --no-auth)"
+  assert_eq "Host auth gate rejects unauthenticated POST /check/cancel" "401" "$CODE"
+  CODE="$(req health-bare GET /api/cli-doctor/health --no-auth)"
+  assert_eq "Host auth gate rejects unauthenticated GET health" "401" "$CODE"
+else
+  CODE="$(req check-bare POST /api/cli-doctor/check --no-auth)"
+  say "  body: $(cat "$LOGDIR/check-bare.body")"
+  assert_eq "bare POST check status" "403" "$CODE"
+  assert_json "bare POST check error" "$LOGDIR/check-bare.body" "error" "forbidden"
 
-for route in snapshot status history; do
-  CODE="$(req "fence-$route-bare" GET "/api/cli-doctor/$route")"
-  assert_eq "bare GET /$route status" "403" "$CODE"
-  assert_json "bare GET /$route error" "$LOGDIR/fence-$route-bare.body" "error" "forbidden"
-done
+  for route in snapshot status history; do
+    CODE="$(req "fence-$route-bare" GET "/api/cli-doctor/$route" --no-auth)"
+    assert_eq "bare GET /$route status" "403" "$CODE"
+    assert_json "bare GET /$route error" "$LOGDIR/fence-$route-bare.body" "error" "forbidden"
+  done
 
-CODE="$(req cancel-bare POST /api/cli-doctor/check/cancel)"
-assert_eq "bare POST /check/cancel status" "403" "$CODE"
+  CODE="$(req cancel-bare POST /api/cli-doctor/check/cancel --no-auth)"
+  assert_eq "bare POST /check/cancel status" "403" "$CODE"
 
-CODE="$(req health-bare GET /api/cli-doctor/health)"
-assert_eq "bare GET health status" "403" "$CODE"
-assert_json "bare GET health error" "$LOGDIR/health-bare.body" "error" "forbidden"
+  CODE="$(req health-bare GET /api/cli-doctor/health --no-auth)"
+  assert_eq "bare GET health status" "403" "$CODE"
+  assert_json "bare GET health error" "$LOGDIR/health-bare.body" "error" "forbidden"
+fi
 
 hdr "9b. access fence: all three accepted browser markers"
 CODE="$(req health-marker-secfetch GET /api/cli-doctor/health -H 'sec-fetch-site: same-origin')"
@@ -869,7 +887,7 @@ bg_post run-a '/api/cli-doctor/check?mode=full'
 PID_RUN="$BG_PID"
 if wait_busy true 30; then
   ok "status flips to busy while a run is in flight"
-  curl -sS --max-time 5 -H 'sec-fetch-site: same-origin' -o "$LOGDIR/status-running.body" \
+  curl -sS --max-time 5 -b "$E2E_COOKIE_JAR" -H 'sec-fetch-site: same-origin' -o "$LOGDIR/status-running.body" \
     "$BASE_URL/api/cli-doctor/status"
   say "  running status: $(cat "$LOGDIR/status-running.body")"
   assert_json "running status has a running object" "$LOGDIR/status-running.body" "running.mode" "full"
@@ -884,7 +902,7 @@ fi
 
 # ------------------------------------------------------------------ cancel
 hdr "17. POST /check/cancel cancels the in-flight run"
-SNAPSHOT_BEFORE_CANCEL="$(curl -sS --max-time 5 -H 'sec-fetch-site: same-origin' "$BASE_URL/api/cli-doctor/snapshot" | node -e '
+SNAPSHOT_BEFORE_CANCEL="$(curl -sS --max-time 5 -b "$E2E_COOKIE_JAR" -H 'sec-fetch-site: same-origin' "$BASE_URL/api/cli-doctor/snapshot" | node -e '
   let raw = ""; process.stdin.on("data", (chunk) => { raw += chunk }); process.stdin.on("end", () => {
     const body = JSON.parse(raw);
     process.stdout.write(body.snapshot ? body.snapshot.checkedAt : "");
@@ -903,7 +921,7 @@ assert_eq "a cancelled waiter receives 500" "500" "$CODE_RUN"
 assert_json "the waiter error code is cancelled" "$LOGDIR/run-a.body" "error" "cancelled"
 assert_json "the waiter ok flag is false" "$LOGDIR/run-a.body" "ok" "false"
 if wait_busy false 60; then ok "busy is released only after the child closed"; else bad "busy never returned to false after cancel"; fi
-curl -sS --max-time 5 -H 'sec-fetch-site: same-origin' -o "$LOGDIR/snapshot-after-cancel.body" \
+curl -sS --max-time 5 -b "$E2E_COOKIE_JAR" -H 'sec-fetch-site: same-origin' -o "$LOGDIR/snapshot-after-cancel.body" \
   "$BASE_URL/api/cli-doctor/snapshot"
 SNAPSHOT_AFTER_CANCEL="$(json_get "$LOGDIR/snapshot-after-cancel.body" "snapshot.checkedAt")"
 assert_eq "a cancelled run does not overwrite the snapshot" "$SNAPSHOT_BEFORE_CANCEL" "$SNAPSHOT_AFTER_CANCEL"
@@ -1026,7 +1044,7 @@ printf '2500' >"$DELAY_FILE"
 bg_post phase-default '/api/cli-doctor/check?mode=full'
 PID_PHASE="$BG_PID"
 sleep 0.6
-curl -sS --max-time 3 -H 'sec-fetch-site: same-origin' -o "$LOGDIR/status-phase-default.body" \
+curl -sS --max-time 3 -b "$E2E_COOKIE_JAR" -H 'sec-fetch-site: same-origin' -o "$LOGDIR/status-phase-default.body" \
   "$BASE_URL/api/cli-doctor/status" 2>/dev/null || true
 say "  default running status: $(cat "$LOGDIR/status-phase-default.body")"
 assert_json "a run without markers reports phase running" "$LOGDIR/status-phase-default.body" "running.phase" "running"
@@ -1045,7 +1063,7 @@ SEEN_PHASES=""
 LAST_MIRROR_STAGE=""
 POLLS=0
 while [ "$POLLS" -lt 120 ]; do
-  curl -sS --max-time 3 -H 'sec-fetch-site: same-origin' -o "$LOGDIR/status-phase-poll.body" \
+  curl -sS --max-time 3 -b "$E2E_COOKIE_JAR" -H 'sec-fetch-site: same-origin' -o "$LOGDIR/status-phase-poll.body" \
     "$BASE_URL/api/cli-doctor/status" 2>/dev/null || true
   PHASE_NOW="$(json_get "$LOGDIR/status-phase-poll.body" "running.phase" 2>/dev/null)"
   STAGE_NOW="$(json_get "$LOGDIR/status-phase-poll.body" "running.stage" 2>/dev/null)"

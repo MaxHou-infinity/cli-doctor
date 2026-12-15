@@ -72,6 +72,8 @@ const INITIAL_STATE = {
   onlyActionable: false,
   // Recent run summaries for the 「与上次相比」 diff (newest first, optional).
   history: [],
+  // Whether the decision-first action plan is expanded (CONTRACT.md §v3.1).
+  planOpen: false,
 };
 
 let state = { ...INITIAL_STATE };
@@ -362,6 +364,11 @@ export function toggleExpanded(key) {
 /** Set the 「只看可行动」 shortcut. */
 export function setOnlyActionable(value) {
   setState({ onlyActionable: value === true });
+}
+
+/** Open or close the read-only action plan; survives remounts like other UI state. */
+export function setPlanOpen(value) {
+  setState({ planOpen: value === true });
 }
 
 /** Clear the toolbar text/ecosystem/status/actionable filters (not density/sort). */
