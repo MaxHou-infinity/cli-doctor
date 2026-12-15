@@ -29,6 +29,7 @@ const reportModule = await import(pathToFileURL(path.resolve(HERE, '..', '..', '
 const clipboardModule = await import(pathToFileURL(path.resolve(HERE, '..', '..', 'src', 'client', 'clipboard.js')).href)
 const clientLocale = await import(pathToFileURL(path.resolve(HERE, '..', '..', 'src', 'client', 'locale.js')).href)
 const clientApi = await import(pathToFileURL(path.resolve(HERE, '..', '..', 'src', 'client', 'api.js')).href)
+const clientPlan = await import(pathToFileURL(path.resolve(HERE, '..', '..', 'src', 'client', 'plan.js')).href)
 const { buildMarkdownReport, buildJsonReport } = reportModule
 const { copyText, COPY_FEEDBACK_MS, CLIPBOARD_UNAVAILABLE_TEXT, CLIPBOARD_FAILED_TEXT } = clipboardModule
 
@@ -780,6 +781,27 @@ eq('api: zh timeout failure copy',
 eq('api: en forbidden copy follows the dictionary',
   EN['error.host.forbidden'], clientApi.failureMessage(403, 'forbidden', EN))
 truthy('api: en and zh failure copy differ', clientApi.failureMessage(500, 'timeout', EN) !== clientApi.failureMessage(500, 'timeout', ZH))
+
+/* ---------------------------------------------------------- action plan --- */
+
+process.stdout.write('\n---- action plan (CONTRACT v3.1) ----\n')
+const plan = clientPlan.buildActionPlan(COMMAND_FIXTURE, ZH)
+eq('plan: recommended tools go to the safe bucket', 'alpha-rec', plan.buckets.safe.map((entry) => entry.name).join(','))
+eq('plan: blocked tools go to the blocked bucket', 'beta-blocked', plan.buckets.blocked.map((entry) => entry.name).join(','))
+eq('plan: counts expose all four buckets and total', '1,1,0,0,2', [plan.counts.blocked, plan.counts.safe, plan.counts.review, plan.counts.unknown, plan.counts.total].join(','))
+eq('plan: the primary next step is blocked', 'blocked', plan.primary)
+eq('plan: only a safe recommended command is copyable', true, plan.buckets.safe[0]?.showCommand)
+eq('plan: a blocked tool never exposes a command', false, plan.buckets.blocked[0]?.showCommand)
+const planMarkdown = clientPlan.buildActionPlanMarkdown(COMMAND_FIXTURE, {
+  pluginVersion: '0.5.0', checkedAt: '2026-12-15T00:00:00.000Z', mode: 'full', elapsedMs: 1234,
+})
+truthy('plan Markdown: title and read-only boundary', planMarkdown.startsWith('# CLI Doctor 行动方案') && planMarkdown.includes('只读方案'))
+truthy('plan Markdown: safe command is kept with a manual-review label', planMarkdown.includes('`brew upgrade alpha-rec`') && planMarkdown.includes('命令（仅人工核对）'))
+truthy('plan Markdown: blocked command is never exported', !planMarkdown.includes('brew upgrade beta-blocked'))
+truthy('plan Markdown: includes dependency-risk and verification sections', planMarkdown.includes('## 依赖风险') && planMarkdown.includes('## 执行后复验'))
+const fastPlan = clientPlan.buildActionPlanMarkdown(COMMAND_FIXTURE, { mode: 'fast', dict: EN })
+truthy('plan Markdown: English fast-mode warning', fastPlan.startsWith('# CLI Doctor action plan') && fastPlan.includes('A fast check is incomplete'))
+truthy('plan Markdown: no execution induction', !/请运行|请执行|立即升级|交给 ?Agent/.test(planMarkdown))
 
 /* -------------------------------------------------------------- summary --- */
 

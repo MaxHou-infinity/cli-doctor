@@ -748,3 +748,58 @@ placeholder 属性断言、focus 断言不得序列化 DOM 元素。未修改 `s
   ③ live Inspect `Config.listConfigs` 未直接调用（以 `--dump-config-schema` 同投影替代）；
   ④ 真实 GUI 视觉/剪贴板人工验收、语言实时切换与通知像素位置未人工核对；⑤ npm 发布与 registry
   版本映射未执行（目录 PR 需发布后提交并获用户批准）；⑥ rc.1→rc.5 升级指南未独立复核。
+
+---
+
+## 11. v0.5.0 行动方案集成验证（2026-12-15，DSH 0.3.0-rc.2 + 0.2.2-rc.5）
+
+### 11.1 结论
+
+四个版本号联动到 **0.5.0**；`cd dsh && npm run verify` **261/261**；两套 DSH 运行时均
+`ALL STAGES PASSED`（9/9 阶段）：当前桌面运行时 **0.3.0-rc.2**（bundled
+`runtime/cli/bin/dsh`）与 PATH 上的 **0.2.2-rc.5**。`lib/client.js` 230,447 B，sha256
+`94ecd007553d3ad8e6278ea584de299027959716e2e14fd851a29fd213153313`（与
+`build-repro.sh` 的 `EXPECTED_CLIENT_SHA256` 一致）；`npm pack --dry-run` 12 个文件，
+含 `src/host/index.js` 与 `lib/client.js`、不含 test/scripts/node_modules。
+最终落盘日志：`.dsh-test/v05-rc2/e2e-v05-rc2-ship/` 与 `.dsh-test/v05-rc5/e2e-v05-rc5-ship/`。
+
+### 11.2 阶段级计数
+
+| 阶段 | 0.3.0-rc.2 | 0.2.2-rc.5 |
+|---|---:|---:|
+| build reproducibility | 26 | 26 |
+| client bundle loader | 186 | 186 |
+| view contract（含新 plan 纯函数） | 417 | 417 |
+| panel behavior（含新 brief/plan DOM） | 266 | 266 |
+| purity gate negative | 14 | 14 |
+| codex decoupling | 16 | 16 |
+| real DSH end-to-end（内嵌 host-surfaces 112） | 339 | 344 |
+| host failure paths（1 条 timeout unverified） | 20 | 20 |
+| real browser layout（内嵌 probe 29） | 2 | 2 |
+| 合计（含 nested） | 1427 | 1432 |
+
+### 11.3 v0.5.0 新增证据
+
+- **纯函数 / jsdom**：`buildActionPlan` 四桶、`primary`、依赖风险、`showCommand`（只有 recommended
+  且满足既有规则才可为 true）；`buildActionPlanMarkdown` 含只读声明、快速档/过期/降级警示、四段、
+  依赖风险、复验；阻塞工具即便有 `upgrade_cmd` 也不导出命令；en 字典输出全英文。面板简报表头、
+  展开/收起、跨挂载保留、dispose 重置、`data-dsh-cli-doctor-plan-*` 标记与复制行动方案均在
+  `client.test.mjs` 与 `panel-behavior.mjs` 覆盖（后者新 9 条）。
+- **Agent 计划投影**：参数只接受 `includeDetails`/`includePlan`；`includePlan:true` 返回四组工具名 +
+  完整 `counts`、每组 cap 30 + `truncated`；不包含 `upgrade_cmd`；无快照返回全零 plan；
+  不 spawn / 不写盘；未请求 plan 时输出不变。Host 单测与真实 Host 模块 e2e（host-surfaces 112）覆盖。
+- **真实浏览器**：Chrome probe 真正点击「查看行动方案」；打开后的 plan 有
+  `blocked/safe/review/unknown/dependencies` 五个 section、75 条 plan entry、1 个滚动容器、
+  简报与复制按钮可见（probe 25 → 29）。
+- **真实 0.3.0-rc.2 新 auth gate**：首次复跑时 HTTP 阶段收到 Host 的 `401`（0.3 起所有 API 均要求
+  `dsh-auth-*` browser-session cookie，不再是插件围栏的 403）。只改 e2e harness：从 server banner 的
+  token URL 兑换 cookie（`exchange_browser_session`），`req` 默认带 cookie，`--no-auth` 用于无认证负数；
+  0.3 上验证无 cookie 请求得到 Host 的 401，持 cookie 的跨源仍被插件围栏 403，插件路由的 200/405/404
+  与真实诊断全部通过。插件实现未改以绕过 Host auth。浏览器阶段在修复 harness 前后均先证明真实桌面
+  shell 能加载 0.5.0 client 并渲染面板。
+
+### 11.4 未验证项
+
+- `checkTimeoutMs` 超时分支（单测覆盖；e2e 显式 1 条 unverified）。
+- npm registry 的 `0.5.0` 发布未执行（本会话 `npm whoami` 返回 401）；GitHub tag / push / Release 由发版流程处理。
+- 手动截图审核（真实 Chrome 已做布局/点击/滚动数值验证，未生成截图评审）。

@@ -181,6 +181,7 @@ const KIND_DEP = 'dep'
 /** Agent surface bounds and identifiers (CONTRACT.md §v2.13). */
 const TOOL_NAME = 'cli_doctor_report'
 const TOOL_MAX_ACTIONABLES = 50
+const TOOL_MAX_PLAN_NAMES = 30
 const PROMPT_SECTION_NAME = 'cli-doctor.summary'
 const PROMPT_SECTION_ORDER = 500
 const PROMPT_SUMMARY_MAX_CHARS = 400
@@ -191,9 +192,11 @@ const READ_ONLY_FOOTER = '只读：本工具不触发诊断、不执行任何升
 
 /** Tool description: it must state read-only + no upgrades. */
 const TOOL_DESCRIPTION =
-  '读取 CLI Doctor 最近一次只读诊断的摘要（工具/依赖计数、依赖冲突与待核验、降级信息、可行动清单）。' +
+  '读取 CLI Doctor 最近一次只读诊断的摘要（工具/依赖计数、依赖冲突与待核验、降级信息、可行动清单，' +
+  '可选按「可安全更新 / 需人工核验 / 阻塞 / 目标待核验」分组的行动计划）。' +
   '只读：不会触发诊断、不写入文件、不执行任何升级。结果过期或没有快照时返回 hint，' +
-  '提示用户在左侧栏 CLI Doctor 面板点击「一键诊断」。'
+  '提示用户在左侧栏 CLI Doctor 面板点击「一键诊断」。行动计划只返回工具名，不返回命令；' +
+  '需要复制命令时请让用户打开面板。'
 
 /* -------------------------------------------------------------------------- */
 /* response helpers                                                           */
@@ -1334,6 +1337,10 @@ const TOOL_PARAMETERS = {
       type: 'boolean',
       description: '是否附带可行动工具名列表（最多 50 条）。只读，不会触发诊断。',
     },
+    includePlan: {
+      type: 'boolean',
+      description: '是否附带按建议分组的只读行动清单（只返回工具名，最多每组 30 条，不含命令）。',
+    },
   },
 }
 
@@ -1363,6 +1370,32 @@ const TOOL_DEGRADED_RUN_SCHEMA = {
       required: ['checkedAt', 'degraded'],
     },
   ],
+}
+
+/** Counts and grouped names for the optional read-only action plan (§v3.2). */
+const TOOL_PLAN_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    counts: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        blocked: { type: 'number' },
+        safe: { type: 'number' },
+        review: { type: 'number' },
+        unknown: { type: 'number' },
+        dependencyRisks: { type: 'number' },
+      },
+      required: ['blocked', 'safe', 'review', 'unknown', 'dependencyRisks'],
+    },
+    blocked: { type: 'array', items: { type: 'string' } },
+    safe: { type: 'array', items: { type: 'string' } },
+    review: { type: 'array', items: { type: 'string' } },
+    unknown: { type: 'array', items: { type: 'string' } },
+    truncated: { type: 'boolean' },
+  },
+  required: ['counts', 'blocked', 'safe', 'review', 'unknown', 'truncated'],
 }
 
 /** Canonical output shape of `cli_doctor_report`. */
@@ -1398,6 +1431,7 @@ const TOOL_OUTPUT_SCHEMA = {
     degradedRun: TOOL_DEGRADED_RUN_SCHEMA,
     hint: { type: 'string' },
     actionables: { type: 'array', items: { type: 'string' } },
+    plan: TOOL_PLAN_SCHEMA,
   },
   required: ['available', 'checkedAt', 'ageMs', 'stale', 'mode', 'summary', 'degraded', 'degradedRun', 'hint'],
 }
@@ -1473,11 +1507,67 @@ function actionablesOf(report) {
   return names
 }
 
+/** An honest empty plan for no snapshot or a failure catch path. */
+function emptyAgentPlan() {
+  return {
+    counts: { blocked: 0, safe: 0, review: 0, unknown: 0, dependencyRisks: 0 },
+    blocked: [],
+    safe: [],
+    review: [],
+    unknown: [],
+    truncated: false,
+  }
+}
+
+/**
+ * Read-only plan projection for the agent: the same four tool-level
+ * recommendation buckets as the panel's action plan (CONTRACT.md §v3.1), but
+ * names only and never any upgrade command. At most `TOOL_MAX_PLAN_NAMES`
+ * names are kept per bucket while the counts remain complete.
+ */
+function agentPlanOf(report) {
+  const managers = asRecord(asRecord(report).managers)
+  const plan = emptyAgentPlan()
+  const seen = new Map()
+  const push = (bucket, name) => {
+    if (name === '') return
+    if (plan[bucket].length < TOOL_MAX_PLAN_NAMES) plan[bucket].push(name)
+    else plan.truncated = true
+    plan.counts[bucket] += 1
+  }
+  for (const key of MANAGERS) {
+    const manager = managers[key]
+    if (!manager || typeof manager !== 'object' || Array.isArray(manager)) continue
+    for (const tool of asArray(manager.tools)) {
+      const record = asRecord(tool)
+      const tone = recommendationTone(tool, KIND_TOOL)
+      let bucket = null
+      if (tone === 'blocked') bucket = 'blocked'
+      else if (tone === 'recommended') bucket = 'safe'
+      else if (tone === 'review') bucket = 'review'
+      else if (tone === 'unknown') bucket = 'unknown'
+      if (bucket === null) continue
+      const rawName = typeof record.name === 'string' && record.name !== '' ? record.name : 'unknown-tool'
+      const base = `${key}\u0000${rawName}`
+      const occurrence = seen.get(base) || 0
+      seen.set(base, occurrence + 1)
+      push(bucket, occurrence === 0 ? rawName : `${rawName}#${occurrence + 1}`)
+    }
+    for (const dep of asArray(manager.deps)) {
+      const impact = asRecord(asRecord(dep).impact)
+      if (asArray(impact.conflicts).length > 0 || asArray(impact.uncertain).length > 0) {
+        plan.counts.dependencyRisks += 1
+      }
+    }
+  }
+  return plan
+}
+
 /**
  * Read-only snapshot view for the agent. Pure reads of instance state: this
  * never starts a diagnosis, never spawns and never persists.
  */
-function agentSnapshotView(state, includeDetails) {
+function agentSnapshotView(state, includeDetails, includePlan) {
   const details = includeDetails === true
   const degradedRun = degradedRunOf(state)
   const snapshot = state.snapshot
@@ -1494,6 +1584,7 @@ function agentSnapshotView(state, includeDetails) {
       hint: NO_SNAPSHOT_HINT,
     }
     if (details) value.actionables = []
+    if (includePlan === true) value.plan = emptyAgentPlan()
     return value
   }
   const summary = normalizeSummary(snapshot.summary)
@@ -1511,6 +1602,7 @@ function agentSnapshotView(state, includeDetails) {
     hint: stale ? STALE_HINT : FRESH_HINT,
   }
   if (details) value.actionables = actionablesOf(snapshot.report)
+  if (includePlan === true) value.plan = agentPlanOf(snapshot.report)
   return value
 }
 
@@ -1551,6 +1643,19 @@ function renderAgentReport(value) {
       ? record.actionables.filter(name => typeof name === 'string' && name !== '')
       : []
     if (actionables.length > 0) lines.push(`可行动工具：${actionables.join('、')}`)
+    if (record.plan && typeof record.plan === 'object' && !Array.isArray(record.plan)) {
+      const plan = asRecord(record.plan)
+      const counts = asRecord(plan.counts)
+      lines.push(
+        `行动分组：可安全更新 ${finiteOrZero(counts.safe)} / 需人工核验 ${finiteOrZero(counts.review)} / ` +
+        `阻塞 ${finiteOrZero(counts.blocked)} / 目标待核验 ${finiteOrZero(counts.unknown)}；` +
+        `依赖风险 ${finiteOrZero(counts.dependencyRisks)}`,
+      )
+      const safe = Array.isArray(plan.safe) ? plan.safe.filter(name => typeof name === 'string' && name !== '') : []
+      if (safe.length > 0) lines.push(`可安全更新：${safe.join('、')}`)
+      if (plan.truncated === true) lines.push('行动清单已截断；完整结果请让用户打开 CLI Doctor 面板查看。')
+      lines.push('行动计划不含升级命令；需要命令时请让用户打开面板复制。')
+    }
     lines.push(READ_ONLY_FOOTER)
     return [{ type: 'text', text: lines.join('\n') }]
   } catch {
@@ -1570,8 +1675,9 @@ function createAgentToolDefinition(state) {
     },
     async execute(args) {
       const includeDetails = args !== null && typeof args === 'object' && asRecord(args).includeDetails === true
+      const includePlan = args !== null && typeof args === 'object' && asRecord(args).includePlan === true
       try {
-        return agentSnapshotView(state, includeDetails)
+        return agentSnapshotView(state, includeDetails, includePlan)
       } catch (error) {
         log(state.options, `agent tool read failed: ${messageOf(error)}`)
         const value = {
@@ -1586,6 +1692,7 @@ function createAgentToolDefinition(state) {
           hint: NO_SNAPSHOT_HINT,
         }
         if (includeDetails) value.actionables = []
+        if (includePlan) value.plan = emptyAgentPlan()
         return value
       }
     },

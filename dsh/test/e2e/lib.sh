@@ -144,14 +144,55 @@ req() {
   local base="$LOGDIR/$label"
   local code
   local method_args=(-X "$method")
+  # Always non-empty: macOS ships bash 3.2, where expanding an empty array
+  # under `set -u` aborts the command.
+  local curl_args=(-sS --max-time "${CURL_MAX_TIME:-600}")
+  # DSH 0.3+ gates every HTTP request behind its browser-session cookie. Tests
+  # that exercise the plugin's own no-marker fence opt out explicitly; every
+  # ordinary request rides the authenticated session established by
+  # exchange_browser_session().
+  if [ "${1:-}" = "--no-auth" ]; then
+    shift
+  elif [ -n "${E2E_COOKIE_JAR:-}" ] && [ -s "$E2E_COOKIE_JAR" ]; then
+    curl_args+=(-b "$E2E_COOKIE_JAR")
+  fi
   # `curl -X HEAD` waits for a body that HEAD never sends; --head is the correct form.
   [ "$method" = "HEAD" ] && method_args=(--head)
-  code="$(curl -sS --max-time "${CURL_MAX_TIME:-600}" "${method_args[@]}" \
-    -o "$base.body" -D "$base.headers" -w '%{http_code}' \
-    "$BASE_URL$path" "$@" 2>"$base.err")" || code="000"
+  curl_args+=("${method_args[@]}" -o "$base.body" -D "$base.headers" -w '%{http_code}')
+  code="$(curl "${curl_args[@]}" "$BASE_URL$path" "$@" 2>"$base.err")" || code="000"
   printf '%s' "$code" >"$base.status"
   say "  -> $method $path [$label] = $code ($(wc -c <"$base.body" | tr -d ' ') bytes)"
   printf '%s' "$code"
+}
+
+# Exchange the launch token printed by a DSH web server for the browser-session
+# cookie, then record whether the Host has the 0.3+ auth gate (a bare API probe
+# answers 401). Older runtimes still mint a cookie for the GUI but leave plugin
+# routes reachable without it; tests branch on E2E_AUTH_GATE for that difference.
+exchange_browser_session() { # server-log-file
+  local server_log="$1"
+  local token_url token code probe
+  E2E_COOKIE_JAR="$LOGDIR/cookies-$PORT.txt"
+  rm -f "$E2E_COOKIE_JAR"
+  token_url="$(grep -m1 -o "dsh web: http://127.0.0.1:$PORT/?token=[A-Za-z0-9_-]*" "$server_log" 2>/dev/null | sed 's/^dsh web: //')"
+  if [ -z "$token_url" ]; then
+    say "  auth: no launch-token banner found in $server_log"
+    return 1
+  fi
+  token="$(printf '%s' "$token_url" | sed 's/.*token=//')"
+  code="$(curl -sS -c "$E2E_COOKIE_JAR" -o /dev/null -w '%{http_code}' "$token_url" 2>"$LOGDIR/auth-exchange.err")" || code="000"
+  say "  auth: token -> browser-session cookie exchange = $code"
+  if [ "$code" != "303" ] && [ "$code" != "302" ]; then
+    return 1
+  fi
+  probe="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$BASE_URL/api/cli-doctor/health" 2>/dev/null || true)"
+  if [ "$probe" = "401" ]; then
+    export E2E_AUTH_GATE=1
+  else
+    export E2E_AUTH_GATE=0
+  fi
+  say "  auth: Host auth gate active=${E2E_AUTH_GATE}"
+  return 0
 }
 
 wait_for_url() { # url tries

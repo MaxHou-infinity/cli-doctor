@@ -1,7 +1,8 @@
 # CLI Doctor for DeepSeek Harness（左侧边栏插件）
 
 把 CLI Doctor 装进 DSH 的左侧边栏：点一下「一键诊断当前状态」，就在面板里看到本机 CLI 工具链的版本现状、
-依赖耦合和升级风险。诊断调用仓库根目录的只读检查器 `bin/check.js --json --no-update`，**不执行任何升级**。
+依赖耦合和升级风险；再打开**行动方案**，就知道下一步先做什么、哪些工具可以更新、哪些必须先核验。
+诊断调用仓库根目录的只读检查器 `bin/check.js --json --no-update`，**不执行任何升级**。
 
 - 插件包名：`dsh-cli-doctor`
 - 侧边栏入口 id：`cli-doctor`（顺序 30，在 Plugins、Schedules 之后）
@@ -9,11 +10,25 @@
   + 浏览器半体（`lib/client.js`，注册 `sidebar.panellist` / `main` / `shell.overlay` / `plugins.row.config` 四个 seat）
 - 运行时依赖：client bundle 仍只 require `react` / `react/jsx-runtime`；Host 多一个**可选**普通依赖
   `@deepseek-ai/schemastery`（缺失时自动不导出 Config schema，插件照常加载）
-- 契约：`CONTRACT.md` v2（随包发布；含 2026-11-06 / 2026-12-06 两批增补；本版由 §v2.13–§v2.19 定义第二批）
+- 契约：`CONTRACT.md` v3（随包发布；含 2026-11-06 / 2026-12-06 两批增补；**本版新增 §v3.1–§v3.3 行动方案**）
 - 与 Codex 侧栏插件互不影响：本目录自包含，不改动 `plugin.json`、`mcp.json`、`codex-server.js`、
   `dashboard/**` 等任何 Codex 适配文件
 
-## v2 行为（当前批次）
+## v0.5.0：决策简报与行动方案
+
+- **下一步（决策简报）**：只要面板有报告，汇总区下方就有一行明确判断：先处理阻塞项 / 可开始更新已核验工具 /
+  有项目需要人工核验 / 目标版本待核验 / 无待处理项，并给出各桶数量。它只重排同一份报告，不隐藏原始明细。
+- **行动方案**：按钮「查看行动方案」展开四段只读清单：**先处理阻塞项 → 可安全更新 → 需人工核验 →
+  目标版本待核验**，下面附依赖风险与「执行后复验」。每项显示生态、版本、判断和原因；只有建议更新的工具才
+  展示命令，且仅限安全分组。阻塞/待核验条目的命令不会出现在方案里——即便原始报告带着 `upgrade_cmd`。
+- **复制行动方案**：方案顶部可一键复制完整 Markdown（含数据时间、模式与降级/过期/快速档警示、四段分组、
+  依赖风险、复验指引、只读声明），走与报告相同的剪贴板 seam 与只读 textarea 降级。方案展开状态跨面板切换保留。
+- **诚实的边界**：快速档、过期结果、降级记录和受保护的降级 run 都带醒目的数据警示；不把不完整数据包装成
+  升级结论。所有新增文案均有 zh/en 两套字典（见「多语言」）。
+- **Agent 也能看下一步**：`cli_doctor_report` 新增可选 `includePlan: true`，返回四组工具名与完整计数，
+  每组至多 30 条（超出时 `truncated:true`）；**只含工具名、不含升级命令**。默认不传参时输出与 0.4.0 相同。
+
+## v2 行为
 
 - **结果缓存**：诊断结果由 Host 保存为快照（含 checkedAt / mode / elapsedMs / 摘要），
   写入 `<dataDir>/state.json`；Host 重启后 `GET /snapshot` 仍能恢复上次结果，面板打开即显示。
@@ -214,7 +229,7 @@ Host 还导出可选的 `Config`（`@deepseek-ai/schemastery`）：只声明上�
 
 未设置 `meta.detail`，详情沿用本 README。`npm pack --dry-run` 会核对 locale/icon 确实进入发布包；
 安装时无需构建。修改 `meta.description` 时必须与实际能力一致（插件只读、缓存、过期自动检查、
-可取消、复制报告、汇总卡筛选），不得写未实现的功能。
+可取消、复制报告、汇总卡筛选、行动方案），不得写未实现的功能。
 
 ## Agent 工具与 prompt 摘要（N1）
 
@@ -223,11 +238,16 @@ Host 通过平台的可选服务注册两个 Agent 面：
 | 面 | 内容 |
 |---|---|
 | 工具名 | `cli_doctor_report`（只读） |
-| 参数 | JSON Schema `{includeDetails?: boolean}`，`additionalProperties:false` |
-| 输出 | `{available, checkedAt, ageMs, stale, mode, summary, degraded, degradedRun, hint}`，`includeDetails:true` 时另带 `actionables: string[]`（≤50 条） |
+| 参数 | JSON Schema `{includeDetails?: boolean, includePlan?: boolean}`，`additionalProperties:false` |
+| 输出 | `{available, checkedAt, ageMs, stale, mode, summary, degraded, degradedRun, hint}`；`includeDetails:true` 时另带 `actionables: string[]`（≤50 条）；`includePlan:true` 时另带 `plan`（见下） |
 | 行为 | 只读最近一次快照/落盘状态；**不触发诊断、不 spawn 子进程、不写盘、不执行升级**；无快照/过期返回 `hint` 让用户在面板点「一键诊断」 |
 | prompt 段 | `cli-doctor.summary`，order `500`，≤400 字符（时间/档位/五计数/依赖冲突与待核验/过期判定）；无快照返回空串 |
 | 能力披露 | `GET /api/cli-doctor/health` → `capabilities.tool` / `capabilities.prompt`（注册成功为 `true`） |
+
+`includePlan:true` 的 `plan` 形状：`{counts:{blocked,safe,review,unknown,dependencyRisks}, blocked:string[],
+safe:string[], review:string[], unknown:string[], truncated:boolean}`。四个数组每组最多 30 个工具名并按 `#2`
+区分同名项，`counts` 始终是完整计数；工具名只用于指出优先级，**不包含升级命令**。无快照时返回全零空 plan；
+未传 `includePlan` 时没有 `plan` 键。需要命令时请让用户打开面板的「查看行动方案」或使用「复制命令」。
 
 服务缺失（例如非 Agent profile）时插件不注册、也不报错。工具描述与输出文本始终写明只读与不执行升级。
 
@@ -353,7 +373,8 @@ dsh plugin --profile <scratch2> add "github:MaxHou-infinity/cli-doctor"
 ```
 
 更新根 `CHANGELOG.md`（CLI Doctor 的 Skill / CLI / Codex 插件 / DSH 插件共用一个版本记录）。
-本版（0.4.0）起 Host 首次带可选 schemastery 普通依赖；发布预构建包不需要单独 `npm install`。
+本版（0.5.0）继承 0.4.0 的可选 schemastery 普通依赖；发布预构建包不需要单独 `npm install`。
+真实 profile 验证在 DSH 0.3.0-rc.2 与 0.2.2-rc.5 上分别跑过（见 `test/e2e/REPORT.md`）。
 
 ## 社区目录收录
 

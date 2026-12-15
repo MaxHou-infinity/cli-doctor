@@ -23,6 +23,7 @@ import { JSDOM } from 'jsdom';
 import * as api from '../src/client/api.js';
 import * as clientClipboard from '../src/client/clipboard.js';
 import * as clientLocale from '../src/client/locale.js';
+import * as clientPlan from '../src/client/plan.js';
 import * as clientReport from '../src/client/report.js';
 import * as clientStore from '../src/client/store.js';
 import * as view from '../src/client/view.js';
@@ -4203,4 +4204,191 @@ test('config: the pure helpers normalize a torn form and never throw', () => {
   assert.deepEqual(M.buildConfigOps({}), { ok: true, ops: [], invalid: [] });
   assert.deepEqual(M.buildConfigOps({ autoCheck: 'true' }).ops, [{ op: 'set', path: ['autoCheck'], value: true }]);
   assert.equal(M.buildConfigOps({ keepHistory: 'nope' }).ok, false);
+});
+
+/* ---------------------------------------------- action plan (§v3.1) ------ */
+
+test('plan: buckets tools by the shared recommendation semantics and lists dependency risks separately', () => {
+  const plan = clientPlan.buildActionPlan(filterReport());
+  assert.deepEqual(plan.counts, { blocked: 1, safe: 2, review: 1, unknown: 1, total: 5 });
+  assert.equal(plan.primary, 'blocked');
+  assert.deepEqual(plan.buckets.blocked.map((entry) => entry.name), ['up-blocked']);
+  assert.deepEqual(plan.buckets.safe.map((entry) => entry.name), ['up-recommended', 'npm-recommended']);
+  assert.deepEqual(plan.buckets.review.map((entry) => entry.name), ['up-review']);
+  assert.deepEqual(plan.buckets.unknown.map((entry) => entry.name), ['up-unknown']);
+  assert.equal(plan.buckets.safe[0].showCommand, true);
+  assert.equal(plan.buckets.safe[0].command, 'brew upgrade up-recommended');
+  assert.equal(plan.buckets.safe[1].showCommand, false, 'a recommended tool without upgrade_cmd is not copyable');
+  assert.equal(plan.buckets.blocked[0].showCommand, false);
+  assert.equal(plan.buckets.blocked[0].recommendationTone, 'blocked');
+  assert.ok(plan.buckets.blocked[0].rationale.length > 0);
+  assert.equal(plan.dependencyRiskCount, 1);
+  assert.equal(plan.conflictCount, 1);
+  assert.deepEqual(plan.dependencyRisks.map((entry) => [entry.name, entry.conflicts, entry.uncertain]), [['dep-conflict', 1, 0]]);
+
+  const empty = clientPlan.buildActionPlan(null);
+  assert.equal(empty.counts.total, 0);
+  assert.equal(empty.primary, 'done');
+  assert.deepEqual(empty.buckets, { blocked: [], safe: [], review: [], unknown: [] });
+});
+
+test('plan: the dictionary switches all bucket labels without changing the grouping', () => {
+  const plan = clientPlan.buildActionPlan(filterReport(), clientLocale.EN);
+  assert.deepEqual(plan.buckets.safe.map((entry) => entry.name), ['up-recommended', 'npm-recommended']);
+  assert.equal(plan.buckets.safe[0].recommendation, 'Recommended');
+  assert.match(plan.buckets.safe[0].rationale, /declares a dependency|configuration|installed project/i);
+  assert.equal(plan.counts.blocked, 1);
+});
+
+test('plan: Markdown is self-contained, honours mode/staleness/degradation and never copies a blocked command', () => {
+  const report = filterReport();
+  report.managers.homebrew.tools.find((tool) => tool.name === 'up-blocked').upgrade_cmd = 'brew upgrade should-not-run';
+  const markdown = clientPlan.buildActionPlanMarkdown(report, {
+    checkedAt: '2026-10-13T08:00:00.000Z',
+    mode: 'full',
+    elapsedMs: 12000,
+    stale: false,
+    degraded: [{ manager: 'python_pip', reason: 'latest-unchecked', detail: '索引不可达' }],
+    pluginVersion: '0.5.0',
+    now: new Date('2026-10-13T09:00:00.000Z').getTime(),
+  });
+  assert.ok(markdown.startsWith('# CLI Doctor 行动方案'));
+  assert.match(markdown, /阻塞 1 · 可安全更新 2 · 人工核验 1 · 目标待核验 1/);
+  assert.match(markdown, /## 先处理阻塞项（1）/);
+  assert.match(markdown, /## 可安全更新的工具（2）/);
+  assert.match(markdown, /## 需人工核验（1）/);
+  assert.match(markdown, /## 目标版本待核验（1）/);
+  assert.match(markdown, /## 依赖风险/);
+  assert.match(markdown, /dep-conflict/);
+  assert.match(markdown, /```|`brew upgrade up-recommended`/);
+  assert.match(markdown, /只读方案/);
+  assert.match(markdown, /执行后复验/);
+  assert.match(markdown, /1 项降级记录/);
+  assert.match(markdown, /索引不可达/);
+  assert.equal(markdown.includes('brew upgrade should-not-run'), false, 'blocked commands are never exported');
+  assert.equal(markdown.includes('up-steady'), false, 'steady tools are not actions');
+  assert.equal(markdown.includes('npm-recommended'), true);
+
+  const fast = clientPlan.buildActionPlanMarkdown(report, { mode: 'fast', stale: true });
+  assert.match(fast, /快速档结果不完整/);
+  assert.match(fast, /结果已过期/);
+
+  const english = clientPlan.buildActionPlanMarkdown(report, {
+    mode: 'full', pluginVersion: '0.5.0', dict: clientLocale.EN,
+  });
+  assert.ok(english.startsWith('# CLI Doctor action plan'));
+  assert.match(english, /## Tools safe to update \(2\)/);
+  assert.match(english, /## Dependency risks/);
+  assert.equal(english.includes('## 可安全更新的工具'), false);
+});
+
+test('panel: the decision brief opens the full action plan and keeps its copy path read-only', async () => {
+  const copied = [];
+  const clipboardStub = installClipboard({ writeText: async (value) => copied.push(value) });
+  const panel = await mountPanel(snapshotRoute(filterReport()));
+  try {
+    await settle();
+    const brief = panel.container.querySelector('[data-dsh-cli-doctor-brief]');
+    assert.ok(brief, 'a report renders the decision brief');
+    assert.match(brief.textContent, /先处理 1 个阻塞项/);
+    assert.match(brief.textContent, /阻塞项 1/);
+    assert.match(brief.textContent, /可安全更新 2/);
+    assert.equal(panel.container.querySelector('[data-dsh-cli-doctor-plan]'), null, 'the plan starts collapsed');
+
+    await act(async () => {
+      buttonByText(panel.container, '查看行动方案').click();
+    });
+    await flush();
+    const plan = panel.container.querySelector('[data-dsh-cli-doctor-plan]');
+    assert.ok(plan);
+    assert.equal(buttonByText(panel.container, '收起行动方案').getAttribute('aria-expanded'), 'true');
+    const blocked = plan.querySelector('[data-dsh-cli-doctor-plan-section="blocked"]');
+    const safe = plan.querySelector('[data-dsh-cli-doctor-plan-section="safe"]');
+    assert.match(blocked.textContent, /up-blocked/);
+    assert.match(safe.textContent, /up-recommended/);
+    assert.match(safe.textContent, /brew upgrade up-recommended/);
+    assert.equal(blocked.textContent.includes('brew upgrade up-recommended'), false);
+    assert.equal(plan.querySelectorAll('[data-dsh-cli-doctor-plan-entry="safe"]').length, 2);
+    assert.match(plan.textContent, /依赖风险/);
+    assert.match(plan.textContent, /dep-conflict/);
+
+    const before = panel.fetchStub.calls.length;
+    await act(async () => {
+      buttonByText(panel.container, '复制行动方案').click();
+    });
+    await settle(2);
+    assert.equal(copied.length, 1);
+    assert.ok(copied[0].startsWith('# CLI Doctor 行动方案'));
+    assert.match(copied[0], /## 可安全更新的工具（2）/);
+    assert.equal(panel.fetchStub.calls.length, before, 'copying the plan must not touch the network');
+  } finally {
+    await panel.cleanup();
+    clipboardStub.restore();
+  }
+});
+
+test('panel: the open action plan survives a remount and resets with the plugin store', async () => {
+  const first = await mountPanel(snapshotRoute(filterReport()));
+  try {
+    await settle();
+    await act(async () => {
+      buttonByText(first.container, '查看行动方案').click();
+    });
+    await flush();
+    assert.ok(first.container.querySelector('[data-dsh-cli-doctor-plan]'));
+
+    await first.mounted.unmount();
+    const remounted = await mount(React.createElement(first.registerCalls[1].component));
+    try {
+      await settle(2);
+      assert.ok(remounted.container.querySelector('[data-dsh-cli-doctor-plan]'));
+      assert.equal(buttonByText(remounted.container, '收起行动方案').getAttribute('aria-expanded'), 'true');
+    } finally {
+      await remounted.unmount();
+    }
+    first.mounted.unmount = async () => {};
+  } finally {
+    await first.cleanup();
+  }
+
+  const second = await mountPanel(snapshotRoute(filterReport()));
+  try {
+    await settle();
+    assert.equal(second.container.querySelector('[data-dsh-cli-doctor-plan]'), null);
+    assert.equal(buttonByText(second.container, '查看行动方案').getAttribute('aria-expanded'), 'false');
+  } finally {
+    await second.cleanup();
+  }
+});
+
+test('panel: an action plan is honest about fast, stale and degraded data', async () => {
+  const fastPanel = await mountPanel(snapshotRoute(filterReport(), { mode: 'fast' }));
+  try {
+    await settle();
+    await act(async () => {
+      buttonByText(fastPanel.container, '查看行动方案').click();
+    });
+    await flush();
+    const plan = fastPanel.container.querySelector('[data-dsh-cli-doctor-plan]');
+    assert.match(plan.textContent, /快速档结果不完整/);
+  } finally {
+    await fastPanel.cleanup();
+  }
+
+  const degradedReport = filterReport();
+  const degradedPanel = await mountPanel(snapshotRoute(degradedReport, {
+    degraded: [{ manager: 'python_pip', reason: 'latest-unchecked', detail: '索引不可达' }],
+    degradedCount: 1,
+  }));
+  try {
+    await settle();
+    await act(async () => {
+      buttonByText(degradedPanel.container, '查看行动方案').click();
+    });
+    await flush();
+    const plan = degradedPanel.container.querySelector('[data-dsh-cli-doctor-plan]');
+    assert.match(plan.textContent, /1 项降级记录/);
+  } finally {
+    await degradedPanel.cleanup();
+  }
 });

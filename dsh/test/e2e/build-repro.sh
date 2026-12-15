@@ -13,7 +13,7 @@
 #   6. with --with-tests, `npm test` (the package's own suite) passes;
 #   7. `npm pack --dry-run` ships the committed client, vendored checks, locale
 #      metadata and the icon (CONTRACT §v2.11), and nothing from test/scripts;
-#   8. the pinned artifact is the v0.4.0 second-batch client (N1-N7).
+#   8. the pinned artifact is the v0.5.0 action-plan client (v3.1/v3.2).
 
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
@@ -45,10 +45,10 @@ for f in lib/client.js bin/check.js bin/python_dependency_audit.py bin/package.j
   fi
 done
 
-# Pin the reviewed client artifact. The default below is the shipped v0.4.0
+# Pin the reviewed client artifact. The default below is the shipped v0.5.0
 # client; update it after a reviewed build:
 #   cd dsh && npm run build && shasum -a 256 lib/client.js
-EXPECTED_CLIENT_SHA256="${EXPECTED_CLIENT_SHA256:-5889d9dfe9bb3de5f2f927fde32983dc0433270c69532f07addd70633dbcf624}"
+EXPECTED_CLIENT_SHA256="${EXPECTED_CLIENT_SHA256:-94ecd007553d3ad8e6278ea584de299027959716e2e14fd851a29fd213153313}"
 CLIENT_SHA="$(shasum -a 256 "$PKG_DIR/lib/client.js" | cut -d' ' -f1)"
 assert_eq "lib/client.js sha256 matches the reviewed artifact" "$EXPECTED_CLIENT_SHA256" "$CLIENT_SHA"
 

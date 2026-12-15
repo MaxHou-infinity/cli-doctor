@@ -292,6 +292,7 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  "copy.kind.json": "原始 JSON",
 	  "copy.kind.commands": "建议更新命令",
 	  "copy.kind.command": "升级命令",
+	  "copy.kind.plan": "行动方案",
 	  "copy.kind.text": "文本",
 	  "copy.fallbackHint": "下方是{kind}全文，可全选手动复制（只读，不会修改报告）。",
 	  "copy.fallbackAria": "手动复制诊断报告",
@@ -425,7 +426,65 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  "config.field.pypiIndex": "pip 索引地址",
 	  "config.field.pypiIndex.desc": "留空使用默认源；填写后为 check.js 追加 --pypi-index。",
 	  "config.field.pipTimeoutMs": "pip 比对超时（毫秒）",
-	  "config.field.pipTimeoutMs.desc": "透传给 check.js 的 CLICHR_PIP_TIMEOUT_MS。"
+	  "config.field.pipTimeoutMs.desc": "透传给 check.js 的 CLICHR_PIP_TIMEOUT_MS。",
+	  // ---- action plan (CONTRACT.md §v3.1) ----
+	  "plan.title": "CLI Doctor 行动方案",
+	  "plan.brief.title": "下一步",
+	  "plan.brief.headline.blocked": "先处理 {count} 个阻塞项",
+	  "plan.brief.detail.blocked": "先核对「暂不建议」的原因，再考虑其它更新。",
+	  "plan.brief.headline.safe": "可开始更新 {count} 个已核验工具",
+	  "plan.brief.detail.safe": "从行动方案查看依据与命令；命令仅供人工核对。",
+	  "plan.brief.headline.review": "有 {count} 项需要人工核验",
+	  "plan.brief.detail.review": "先看原因，再决定是否更新。",
+	  "plan.brief.headline.unknown": "有 {count} 项目标版本待核验",
+	  "plan.brief.detail.unknown": "这次结果不能判断是否应升级。",
+	  "plan.brief.headline.done": "未发现需要处理的升级项",
+	  "plan.brief.detail.done": "保留这份结果，过期后再复查即可。",
+	  "plan.brief.blocked": "阻塞项",
+	  "plan.brief.safe": "可安全更新",
+	  "plan.brief.review": "人工核验",
+	  "plan.brief.unknown": "目标待核验",
+	  "plan.open": "查看行动方案",
+	  "plan.close": "收起行动方案",
+	  "plan.copy": "复制行动方案",
+	  "plan.section.withCount": "{title} · {count}",
+	  "plan.section.blocked": "先处理阻塞项",
+	  "plan.section.safe": "可安全更新的工具",
+	  "plan.section.review": "需人工核验",
+	  "plan.section.unknown": "目标版本待核验",
+	  "plan.section.dependencies": "依赖风险",
+	  "plan.section.verify": "执行后复验",
+	  "plan.hint.blocked": "这些项暂不建议直接更新；先核对原因。",
+	  "plan.hint.safe": "仅在完整检查且数据有效时按需人工执行；本插件不执行任何命令。",
+	  "plan.hint.review": "先确认兼容性、依赖影响或缺失信息，再决定是否升级。",
+	  "plan.hint.unknown": "没有可靠的最新版本，不构成升级建议。",
+	  "plan.empty.blocked": "本次没有阻塞项。",
+	  "plan.empty.safe": "本次没有已核验可直接更新的工具。",
+	  "plan.empty.review": "本次没有需要人工核验的工具。",
+	  "plan.empty.unknown": "本次没有目标待核验的工具。",
+	  "plan.emptyAll": "本次未发现需要处理的升级项。",
+	  "plan.noCommand": "报告未提供升级命令，请到对应工具的官方渠道确认。",
+	  "plan.dependencies.none": "未发现依赖冲突或待核验项。",
+	  "plan.dependencies.summary": "依赖风险 {count} 项（冲突 {conflicts} / 待核验 {uncertain}）",
+	  "plan.dependencies.line": "{name}（{manager}）：冲突 {conflicts} · 待核验 {uncertain}",
+	  "plan.verify.body": "执行你确认过的命令后，回到面板点击「重新诊断」，确认更新是否完成、是否出现新变化。",
+	  "plan.disclaimer": "只读方案：本插件不会执行任何升级，也不验证命令在你机器上的实际结果。",
+	  "plan.trust.fast": "快速档结果不完整，不能作为升级依据；请先运行完整检查。",
+	  "plan.trust.stale": "结果已过期，请重新诊断后再使用这份方案。",
+	  "plan.trust.degraded": "有 {count} 项降级记录；未联网核对的生态不计入结论。",
+	  "plan.trust.degradedRun": "最近一次检查已降级，当前显示的是之前的结果。",
+	  "plan.md.readOnly": "只读方案：本插件不会执行任何升级；下面的命令仅供你在终端人工核对与执行。",
+	  "plan.md.heading.blocked": "## 先处理阻塞项（{count}）",
+	  "plan.md.heading.safe": "## 可安全更新的工具（{count}）",
+	  "plan.md.heading.review": "## 需人工核验（{count}）",
+	  "plan.md.heading.unknown": "## 目标版本待核验（{count}）",
+	  "plan.md.item": "- **{name}** · {manager}：{current} → {latest}",
+	  "plan.md.reason": "判断：{label} — {why}",
+	  "plan.md.command": "命令（仅人工核对）：`{command}`",
+	  "plan.md.checkedAt": "检查时间：{value}（{age}）",
+	  "plan.md.elapsed": "耗时：{value}",
+	  "plan.md.summary": "阻塞 {blocked} · 可安全更新 {safe} · 人工核验 {review} · 目标待核验 {unknown}",
+	  "plan.md.degradedManager": "降级：{manager} / {reason}"
 	};
 	var EN = {
 	  "manager.homebrew": "Homebrew",
@@ -619,6 +678,7 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  "copy.kind.json": "raw JSON",
 	  "copy.kind.commands": "recommended update commands",
 	  "copy.kind.command": "upgrade command",
+	  "copy.kind.plan": "action plan",
 	  "copy.kind.text": "text",
 	  "copy.fallbackHint": "Below is the full {kind}; select it all and copy manually (read-only, the report is not modified).",
 	  "copy.fallbackAria": "Copy the diagnosis report manually",
@@ -748,7 +808,64 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  "config.field.pypiIndex": "pip index URL",
 	  "config.field.pypiIndex.desc": "Leave empty for the default index; a value is passed to check.js as --pypi-index.",
 	  "config.field.pipTimeoutMs": "pip comparison timeout (ms)",
-	  "config.field.pipTimeoutMs.desc": "Forwarded to check.js as CLICHR_PIP_TIMEOUT_MS."
+	  "config.field.pipTimeoutMs.desc": "Forwarded to check.js as CLICHR_PIP_TIMEOUT_MS.",
+	  "plan.title": "CLI Doctor action plan",
+	  "plan.brief.title": "Next step",
+	  "plan.brief.headline.blocked": "Resolve {count} blocker(s) first",
+	  "plan.brief.detail.blocked": "Review why these are on hold before considering other updates.",
+	  "plan.brief.headline.safe": "You can start updating {count} verified tool(s)",
+	  "plan.brief.detail.safe": "Open the action plan for the reasons and commands; commands are for manual review only.",
+	  "plan.brief.headline.review": "{count} item(s) need manual review",
+	  "plan.brief.detail.review": "Read the reasons before deciding whether to update.",
+	  "plan.brief.headline.unknown": "{count} target version(s) still need verification",
+	  "plan.brief.detail.unknown": "This result cannot tell whether an update is appropriate.",
+	  "plan.brief.headline.done": "No updates need action",
+	  "plan.brief.detail.done": "Keep this result and check again when it gets stale.",
+	  "plan.brief.blocked": "Blockers",
+	  "plan.brief.safe": "Safe to update",
+	  "plan.brief.review": "Manual review",
+	  "plan.brief.unknown": "Target unverified",
+	  "plan.open": "Open action plan",
+	  "plan.close": "Hide action plan",
+	  "plan.copy": "Copy action plan",
+	  "plan.section.withCount": "{title} · {count}",
+	  "plan.section.blocked": "Resolve blockers first",
+	  "plan.section.safe": "Tools safe to update",
+	  "plan.section.review": "Needs manual review",
+	  "plan.section.unknown": "Target version unverified",
+	  "plan.section.dependencies": "Dependency risks",
+	  "plan.section.verify": "Verify after acting",
+	  "plan.hint.blocked": "These are on hold; review the reason before updating.",
+	  "plan.hint.safe": "Run only what you have verified on a complete, fresh check; this plugin executes nothing.",
+	  "plan.hint.review": "Confirm compatibility, dependency impact or missing information before deciding.",
+	  "plan.hint.unknown": "There is no reliable latest version, so this is not an update recommendation.",
+	  "plan.empty.blocked": "No blockers in this check.",
+	  "plan.empty.safe": "No verified tool updates in this check.",
+	  "plan.empty.review": "No tools need manual review in this check.",
+	  "plan.empty.unknown": "No tools have an unverified target in this check.",
+	  "plan.emptyAll": "This check found no updates that need action.",
+	  "plan.noCommand": "The report provides no upgrade command; check the tool’s official channel.",
+	  "plan.dependencies.none": "No dependency conflicts or unverified dependencies found.",
+	  "plan.dependencies.summary": "Dependency risks: {count} (conflicts {conflicts} / unverified {uncertain})",
+	  "plan.dependencies.line": "{name} ({manager}): conflicts {conflicts} · unverified {uncertain}",
+	  "plan.verify.body": "After running the commands you approve, return to the panel and choose “Run diagnosis again” to confirm what changed.",
+	  "plan.disclaimer": "Read-only plan: this plugin executes no upgrades and does not verify how a command behaves on your machine.",
+	  "plan.trust.fast": "A fast check is incomplete and is not a basis for upgrades; run a full check first.",
+	  "plan.trust.stale": "This result is stale; run diagnosis again before using the plan.",
+	  "plan.trust.degraded": "{count} degraded record(s): ecosystems that were not checked online are excluded from the conclusions.",
+	  "plan.trust.degradedRun": "The latest check was degraded; this is the earlier result.",
+	  "plan.md.readOnly": "Read-only plan: this plugin executes no upgrades; the commands below are for manual review and use in your terminal.",
+	  "plan.md.heading.blocked": "## Resolve blockers first ({count})",
+	  "plan.md.heading.safe": "## Tools safe to update ({count})",
+	  "plan.md.heading.review": "## Needs manual review ({count})",
+	  "plan.md.heading.unknown": "## Target version unverified ({count})",
+	  "plan.md.item": "- **{name}** · {manager}: {current} → {latest}",
+	  "plan.md.reason": "Assessment: {label} — {why}",
+	  "plan.md.command": "Command (manual review only): `{command}`",
+	  "plan.md.checkedAt": "Checked: {value} ({age})",
+	  "plan.md.elapsed": "Elapsed: {value}",
+	  "plan.md.summary": "Blocked {blocked} · Safe to update {safe} · Manual review {review} · Target unverified {unknown}",
+	  "plan.md.degradedManager": "Degraded: {manager} / {reason}"
 	};
 	function interpolate(template, params) {
 	  if (!params || typeof params !== "object") return template;
@@ -1667,7 +1784,9 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  expandedKeys: [],
 	  onlyActionable: false,
 	  // Recent run summaries for the 「与上次相比」 diff (newest first, optional).
-	  history: []
+	  history: [],
+	  // Whether the decision-first action plan is expanded (CONTRACT.md §v3.1).
+	  planOpen: false
 	};
 	var state = { ...INITIAL_STATE };
 	var listeners2 = /* @__PURE__ */ new Set();
@@ -1873,6 +1992,9 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	}
 	function setOnlyActionable(value) {
 	  setState({ onlyActionable: value === true });
+	}
+	function setPlanOpen(value) {
+	  setState({ planOpen: value === true });
 	}
 	function clearToolbarFilters() {
 	  setState({ searchQuery: "", ecosystems: [], statuses: [], onlyActionable: false });
@@ -2215,15 +2337,214 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  }
 	}
 
-	// src/client/report.js
+	// src/client/plan.js
+	var PLAN_BUCKETS = ["blocked", "safe", "review", "unknown"];
+	function bucketForTone(tone) {
+	  if (tone === "blocked") return "blocked";
+	  if (tone === "recommended") return "safe";
+	  if (tone === "review") return "review";
+	  if (tone === "unknown") return "unknown";
+	  return null;
+	}
 	function textOf(value) {
+	  if (typeof value === "string" && value) return value;
+	  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+	  return "";
+	}
+	function nextKey(seen, manager, name) {
+	  const base = `${manager}:${name || "unknown-tool"}`;
+	  const occurrence = seen.get(base) || 0;
+	  seen.set(base, occurrence + 1);
+	  return occurrence === 0 ? base : `${base}#${occurrence + 1}`;
+	}
+	function buildActionPlan(report, dict) {
+	  const t = toTranslate(dict);
+	  const buckets = { blocked: [], safe: [], review: [], unknown: [] };
+	  const seen = /* @__PURE__ */ new Map();
+	  for (const block of groupReport(report, t)) {
+	    for (const tool of block.tools) {
+	      const [statusLabel, statusTone] = statusFor(tool, KIND_TOOL, t);
+	      const [recommendation, recommendationTone, rationale] = recommendationFor(tool, KIND_TOOL, t);
+	      const bucket = bucketForTone(recommendationTone);
+	      if (!bucket) continue;
+	      const name = textOf(tool && tool.name) || t("panel.card.unknownTool");
+	      const command = textOf(tool && tool.upgrade_cmd);
+	      const showCommand = Boolean(command) && tool.outdated === true && !candidateBelowCurrent(tool) && recommendationTone !== "blocked";
+	      buckets[bucket].push({
+	        key: nextKey(seen, block.key, name),
+	        manager: block.key,
+	        name,
+	        current: textOf(tool && tool.current),
+	        latest: textOf(tool && tool.latest),
+	        status: statusLabel,
+	        statusTone,
+	        recommendation,
+	        recommendationTone,
+	        rationale,
+	        command,
+	        showCommand,
+	        majorJump: Boolean(tool && tool.major_jump === true)
+	      });
+	    }
+	  }
+	  const dependencyRisks = [];
+	  const depSeen = /* @__PURE__ */ new Map();
+	  for (const block of groupReport(report, t)) {
+	    for (const dep of block.deps) {
+	      const impact = dep && typeof dep.impact === "object" && !Array.isArray(dep.impact) ? dep.impact : {};
+	      const conflicts = Array.isArray(impact.conflicts) ? impact.conflicts.length : 0;
+	      const uncertain = Array.isArray(impact.uncertain) ? impact.uncertain.length : 0;
+	      if (!conflicts && !uncertain) continue;
+	      const depName = textOf(dep && dep.name) || t("report.value.unknownDep");
+	      dependencyRisks.push({
+	        key: nextKey(depSeen, `${block.key}:dep`, depName),
+	        manager: block.key,
+	        name: depName,
+	        current: textOf(dep && dep.current),
+	        latest: textOf(dep && dep.latest),
+	        conflicts,
+	        uncertain
+	      });
+	    }
+	  }
+	  const counts = {
+	    blocked: buckets.blocked.length,
+	    safe: buckets.safe.length,
+	    review: buckets.review.length,
+	    unknown: buckets.unknown.length,
+	    total: buckets.blocked.length + buckets.safe.length + buckets.review.length + buckets.unknown.length
+	  };
+	  let primary = "done";
+	  if (counts.blocked > 0) primary = "blocked";
+	  else if (counts.safe > 0) primary = "safe";
+	  else if (counts.review > 0) primary = "review";
+	  else if (counts.unknown > 0) primary = "unknown";
+	  return {
+	    buckets,
+	    counts,
+	    primary,
+	    dependencyRisks,
+	    dependencyRiskCount: dependencyRisks.length,
+	    conflictCount: dependencyRisks.filter((entry) => entry.conflicts > 0).length,
+	    uncertainCount: dependencyRisks.filter((entry) => entry.uncertain > 0).length
+	  };
+	}
+	function headline(plan, t) {
+	  const primary = PLAN_BUCKETS.includes(plan.primary) ? plan.primary : "done";
+	  const count = primary === "done" ? 0 : plan.counts[primary];
+	  return {
+	    headline: t(`plan.brief.headline.${primary}`, { count }),
+	    detail: t(`plan.brief.detail.${primary}`)
+	  };
+	}
+	function buildActionPlanMarkdown(report, meta = {}) {
+	  const safeMeta = meta && typeof meta === "object" ? meta : {};
+	  const t = toTranslate(safeMeta.dict);
+	  const plan = buildActionPlan(report, t);
+	  const now = typeof safeMeta.now === "number" && Number.isFinite(safeMeta.now) ? safeMeta.now : Date.now();
+	  const mode = textOf(safeMeta.mode);
+	  const checkedAt = textOf(safeMeta.checkedAt) || textOf(report && report.generated_at);
+	  const degraded = normalizeDegraded([
+	    ...Array.isArray(safeMeta.degraded) ? safeMeta.degraded : [],
+	    ...report && Array.isArray(report.degraded) ? report.degraded : []
+	  ], t);
+	  const lines = [];
+	  lines.push(`# ${t("plan.title")}`, "", t("plan.md.readOnly"), "");
+	  lines.push(`- ${t("report.field.pluginVersion", { value: textOf(safeMeta.pluginVersion) || t("report.value.unknown") })}`);
+	  if (checkedAt) {
+	    lines.push(`- ${t("plan.md.checkedAt", {
+	      value: formatTimestamp(checkedAt, t),
+	      age: relativeTime(checkedAt, now, t)
+	    })}`);
+	  }
+	  if (mode) lines.push(`- ${t("report.field.mode", { value: modeLabel(mode, t) || t("report.value.unknown") })}`);
+	  if (Number.isFinite(safeMeta.elapsedMs)) {
+	    lines.push(`- ${t("plan.md.elapsed", { value: formatDuration(safeMeta.elapsedMs, t) })}`);
+	  }
+	  lines.push("");
+	  if (mode === "fast") lines.push(`> ${t("plan.trust.fast")}`, "");
+	  if (safeMeta.stale === true) lines.push(`> ${t("plan.trust.stale")}`, "");
+	  if (degraded.length) {
+	    lines.push(`> ${t("plan.trust.degraded", { count: degraded.length })}`, "");
+	    for (const entry of degraded) {
+	      const detail = entry.detail ? ` — ${entry.detail}` : "";
+	      lines.push(`> - ${t("plan.md.degradedManager", {
+	        manager: degradedManagerLabel(entry.manager, t),
+	        reason: entry.reasonLabel
+	      })}${detail}`);
+	    }
+	    lines.push("");
+	  }
+	  if (safeMeta.degradedRun) lines.push(`> ${t("plan.trust.degradedRun")}`, "");
+	  const summary = headline(plan, t);
+	  lines.push(`## ${t("plan.brief.title")}`, "", `**${summary.headline}** ${summary.detail}`, "");
+	  lines.push(t("plan.md.summary", {
+	    blocked: plan.counts.blocked,
+	    safe: plan.counts.safe,
+	    review: plan.counts.review,
+	    unknown: plan.counts.unknown
+	  }), "");
+	  const sections = [
+	    ["blocked", "plan.md.heading.blocked", "plan.hint.blocked", "plan.empty.blocked"],
+	    ["safe", "plan.md.heading.safe", "plan.hint.safe", "plan.empty.safe"],
+	    ["review", "plan.md.heading.review", "plan.hint.review", "plan.empty.review"],
+	    ["unknown", "plan.md.heading.unknown", "plan.hint.unknown", "plan.empty.unknown"]
+	  ];
+	  for (const [bucket, headingKey, hintKey, emptyKey] of sections) {
+	    const entries = plan.buckets[bucket];
+	    lines.push(t(headingKey, { count: entries.length }), "", t(hintKey), "");
+	    if (!entries.length) {
+	      lines.push(`- ${t(emptyKey)}`, "");
+	      continue;
+	    }
+	    for (const entry of entries) {
+	      lines.push(t("plan.md.item", {
+	        name: entry.name,
+	        manager: managerTitle(entry.manager, t),
+	        current: entry.current || t("report.value.unverified"),
+	        latest: entry.latest || t("report.value.targetUnknown")
+	      }));
+	      lines.push(`  - ${t("plan.md.reason", { label: entry.recommendation, why: entry.rationale })}`);
+	      if (bucket === "safe" && entry.showCommand) {
+	        lines.push(`  - ${t("plan.md.command", { command: entry.command })}`);
+	      }
+	    }
+	    lines.push("");
+	  }
+	  lines.push(`## ${t("plan.section.dependencies")}`, "");
+	  if (!plan.dependencyRiskCount) {
+	    lines.push(`- ${t("plan.dependencies.none")}`, "");
+	  } else {
+	    lines.push(t("plan.dependencies.summary", {
+	      count: plan.dependencyRiskCount,
+	      conflicts: plan.conflictCount,
+	      uncertain: plan.uncertainCount
+	    }), "");
+	    for (const entry of plan.dependencyRisks) {
+	      lines.push(t("plan.dependencies.line", {
+	        name: entry.name,
+	        manager: managerTitle(entry.manager, t),
+	        conflicts: entry.conflicts,
+	        uncertain: entry.uncertain
+	      }));
+	    }
+	    lines.push("");
+	  }
+	  lines.push(`## ${t("plan.section.verify")}`, "", t("plan.verify.body"), "");
+	  lines.push(t("plan.disclaimer"), "");
+	  lines.push(t("report.source.data"), "");
+	  return `${lines.join("\n").replace(/\n{3,}/g, "\n\n")}`;
+	}
+
+	// src/client/report.js
+	function textOf2(value) {
 	  if (typeof value === "string" && value) return value;
 	  if (typeof value === "number" && Number.isFinite(value)) return String(value);
 	  return null;
 	}
 	function versionLine(item, t) {
-	  const current = textOf(item && item.current) || t("report.value.unverified");
-	  const latest = textOf(item && item.latest) || t("report.value.targetUnknown");
+	  const current = textOf2(item && item.current) || t("report.value.unverified");
+	  const latest = textOf2(item && item.latest) || t("report.value.targetUnknown");
 	  return `${current} → ${latest}`;
 	}
 	function impactSummary(item, t) {
@@ -2233,24 +2554,24 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  const dependents = Array.isArray(impact.dependents) ? impact.dependents.length : 0;
 	  const indirect = Array.isArray(impact.indirect) ? impact.indirect.length : 0;
 	  const uncertain = Array.isArray(impact.uncertain) ? impact.uncertain.length : 0;
-	  const scope = textOf(impact.scope) || t("report.value.unknown");
+	  const scope = textOf2(impact.scope) || t("report.value.unknown");
 	  return t("report.impact.summary", { dependents, indirect, uncertain, scope });
 	}
 	function toolDetailLines(item, t) {
 	  const [status] = statusFor(item, KIND_TOOL, t);
 	  const [recommendation, , explanation] = recommendationFor(item, KIND_TOOL, t);
 	  const lines = [
-	    `- ${t("report.detail.current", { value: textOf(item && item.current) || t("report.value.unverified") })}`,
-	    `- ${t("report.detail.latest", { value: textOf(item && item.latest) || t("report.value.targetUnknown") })}`,
+	    `- ${t("report.detail.current", { value: textOf2(item && item.current) || t("report.value.unverified") })}`,
+	    `- ${t("report.detail.latest", { value: textOf2(item && item.latest) || t("report.value.targetUnknown") })}`,
 	    `- ${t("report.detail.status", { value: status })}`,
 	    `- ${explanation ? t("report.detail.recommendationWhy", { value: recommendation, why: explanation }) : t("report.detail.recommendation", { value: recommendation })}`
 	  ];
-	  const command = textOf(item && item.upgrade_cmd);
+	  const command = textOf2(item && item.upgrade_cmd);
 	  if (command) lines.push(`- ${t("report.detail.command", { command })}`);
-	  const anomaly = textOf(item && item.version_line_anomaly);
+	  const anomaly = textOf2(item && item.version_line_anomaly);
 	  if (anomaly && anomaly !== "true" && anomaly !== "false") lines.push(`- ${t("report.detail.versionLine", { value: anomaly })}`);
 	  lines.push(`- ${t("report.detail.impact", { value: impactSummary(item, t) })}`);
-	  const note = textOf(item && item.note);
+	  const note = textOf2(item && item.note);
 	  if (note) lines.push(`- ${t("report.detail.note", { value: note })}`);
 	  return lines;
 	}
@@ -2260,10 +2581,10 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  const t = toTranslate(safeMeta.dict);
 	  const now = typeof safeMeta.now === "number" && Number.isFinite(safeMeta.now) ? safeMeta.now : Date.now();
 	  const counts = summarize(safeReport, t);
-	  const checkedAt = textOf(safeMeta.checkedAt) || textOf(safeReport.generated_at);
-	  const mode = textOf(safeMeta.mode);
+	  const checkedAt = textOf2(safeMeta.checkedAt) || textOf2(safeReport.generated_at);
+	  const mode = textOf2(safeMeta.mode);
 	  const elapsedMs = Number.isFinite(safeMeta.elapsedMs) ? safeMeta.elapsedMs : Number.isFinite(safeReport.elapsed_ms) ? safeReport.elapsed_ms : null;
-	  const pluginVersion = textOf(safeMeta.pluginVersion);
+	  const pluginVersion = textOf2(safeMeta.pluginVersion);
 	  const stale = safeMeta.stale === true;
 	  const degraded = normalizeDegraded([
 	    ...Array.isArray(safeMeta.degraded) ? safeMeta.degraded : [],
@@ -2302,7 +2623,7 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	    lines.push(`### ${block.title}`, "");
 	    for (const tool of actionable) {
 	      actionableCount2 += 1;
-	      const name = textOf(tool && tool.name) || t("report.value.unknownTool");
+	      const name = textOf2(tool && tool.name) || t("report.value.unknownTool");
 	      lines.push(`#### ${name}`, "");
 	      for (const line of toolDetailLines(tool, t)) lines.push(line);
 	      lines.push("");
@@ -2314,12 +2635,12 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  const uncertainLines = [];
 	  for (const block of blocks) {
 	    for (const dep of block.deps) {
-	      const name = textOf(dep && dep.name) || t("report.value.unknownDep");
+	      const name = textOf2(dep && dep.name) || t("report.value.unknownDep");
 	      const impact = dep && dep.impact && typeof dep.impact === "object" ? dep.impact : {};
 	      for (const entry of Array.isArray(impact.conflicts) ? impact.conflicts : []) {
 	        const target = entry && typeof entry === "object" ? entry : {};
-	        const conflictName = textOf(target.name) || t("report.value.unknownDep");
-	        const requirement = textOf(target.requirement);
+	        const conflictName = textOf2(target.name) || t("report.value.unknownDep");
+	        const requirement = textOf2(target.requirement);
 	        conflictLines.push(`- ${t("report.dep.conflictLine", {
 	          name,
 	          versions: versionLine(dep, t),
@@ -2328,9 +2649,9 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	      }
 	      for (const entry of Array.isArray(impact.uncertain) ? impact.uncertain : []) {
 	        const target = entry && typeof entry === "object" ? entry : {};
-	        const uncertainName = textOf(target.name) || t("report.value.unknownDep");
-	        const requirement = textOf(target.requirement);
-	        const reason = textOf(target.reason) || t("report.dep.reasonFallback");
+	        const uncertainName = textOf2(target.name) || t("report.value.unknownDep");
+	        const requirement = textOf2(target.requirement);
+	        const reason = textOf2(target.reason) || t("report.dep.reasonFallback");
 	        uncertainLines.push(`- ${t("report.dep.conflictLine", {
 	          name,
 	          versions: versionLine(dep, t),
@@ -2350,7 +2671,7 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  lines.push(t("report.section.steady"), "");
 	  let steadyCount = 0;
 	  for (const block of blocks) {
-	    const steady = block.tools.filter((tool) => statusFor(tool, KIND_TOOL, t)[1] === "steady").map((tool) => textOf(tool && tool.name)).filter(Boolean);
+	    const steady = block.tools.filter((tool) => statusFor(tool, KIND_TOOL, t)[1] === "steady").map((tool) => textOf2(tool && tool.name)).filter(Boolean);
 	    if (!steady.length) continue;
 	    steadyCount += steady.length;
 	    lines.push(`- ${t("report.steady.line", { title: block.title, count: steady.length, names: steady.join(t("report.listSeparator")) })}`);
@@ -2399,9 +2720,9 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  for (const block of groupReport(report, t)) {
 	    for (const tool of block.tools) {
 	      if (recommendationFor(tool, KIND_TOOL, t)[1] !== "recommended") continue;
-	      const command = textOf(tool && tool.upgrade_cmd);
+	      const command = textOf2(tool && tool.upgrade_cmd);
 	      if (!command) continue;
-	      const name = textOf(tool && tool.name) || t("report.value.unknownTool");
+	      const name = textOf2(tool && tool.name) || t("report.value.unknownTool");
 	      lines.push(t("report.commands.comment", { title: block.title, name }));
 	      lines.push(command);
 	    }
@@ -2414,7 +2735,7 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 
 	// src/client/panel.jsx
 	var import_jsx_runtime2 = require("react/jsx-runtime");
-	var BUILD_VERSION = "0.4.0" ? "0.4.0" : null;
+	var BUILD_VERSION = "0.5.0" ? "0.5.0" : null;
 	var TONES = {
 	  anomaly: "var(--dsw-alias-state-warn-primary, #b45309)",
 	  update: "var(--dsw-alias-brand-primary, #2563eb)",
@@ -2426,7 +2747,7 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	};
 	var STATE_IDS = ["idle", "running", "done", "error"];
 	var RUN_REASON_IDS = ["auto", "attached", "manual", "retry", "fast"];
-	var COPY_KIND_IDS = ["markdown", "json", "commands", "command"];
+	var COPY_KIND_IDS = ["markdown", "json", "commands", "command", "plan"];
 	var MUTED = "var(--dsw-alias-label-secondary, rgba(127,127,127,0.9))";
 	var HAIRLINE = "1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))";
 	var CARD_BG = "var(--dsw-alias-bg-layer-1, transparent)";
@@ -2733,6 +3054,63 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  diffUp: { color: WARN_COLOR },
 	  diffDown: { color: "var(--dsw-alias-state-success-primary, #047857)" },
 	  diffNote: { margin: 0, fontSize: "12px", color: MUTED },
+	  brief: {
+	    border: `1px solid var(--dsw-alias-brand-primary, #2563eb)`,
+	    borderRadius: "8px",
+	    padding: "12px",
+	    background: CARD_BG,
+	    display: "flex",
+	    flexWrap: "wrap",
+	    alignItems: "center",
+	    justifyContent: "space-between",
+	    gap: "10px"
+	  },
+	  briefMain: { display: "flex", flexDirection: "column", gap: "4px", minWidth: "220px", flex: "1 1 320px" },
+	  briefEyebrow: { margin: 0, fontSize: "11px", color: MUTED, fontWeight: 600, letterSpacing: "0.04em" },
+	  briefHeadline: { margin: 0, fontSize: "15px", fontWeight: 600 },
+	  briefDetail: { margin: 0, fontSize: "12px", color: MUTED },
+	  briefChips: { display: "flex", flexWrap: "wrap", gap: "6px", margin: 0, padding: 0, listStyle: "none" },
+	  briefChip: { border: HAIRLINE, borderRadius: "999px", padding: "2px 8px", fontSize: "12px" },
+	  briefActions: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" },
+	  plan: {
+	    border: HAIRLINE,
+	    borderRadius: "8px",
+	    padding: "12px",
+	    background: CARD_BG,
+	    display: "flex",
+	    flexDirection: "column",
+	    gap: "10px"
+	  },
+	  planHead: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "10px" },
+	  planTitle: { margin: 0, fontSize: "14px", fontWeight: 600 },
+	  planSection: { borderTop: HAIRLINE, paddingTop: "10px", display: "flex", flexDirection: "column", gap: "6px" },
+	  planSectionTitle: { margin: 0, fontSize: "13px", fontWeight: 600 },
+	  planHint: { margin: 0, fontSize: "12px", color: MUTED },
+	  planList: { margin: 0, padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: "8px" },
+	  planItem: { border: HAIRLINE, borderRadius: "6px", padding: "8px 10px", display: "flex", flexDirection: "column", gap: "4px" },
+	  planItemHead: { display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "8px" },
+	  planName: { fontSize: "13px", fontWeight: 600 },
+	  planMeta: { fontSize: "12px", color: MUTED },
+	  planVersions: { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: "12px", color: MUTED },
+	  planReason: { margin: 0, fontSize: "12px" },
+	  planCommandRow: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" },
+	  planCode: {
+	    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+	    fontSize: "12px",
+	    padding: "3px 6px",
+	    border: HAIRLINE,
+	    borderRadius: "4px",
+	    overflowWrap: "anywhere"
+	  },
+	  planWarn: {
+	    border: `1px solid ${WARN_COLOR}`,
+	    borderRadius: "6px",
+	    padding: "8px 10px",
+	    color: WARN_COLOR,
+	    fontSize: "12px",
+	    margin: 0
+	  },
+	  planVerify: { margin: 0, fontSize: "12px", color: MUTED },
 	  footer: { color: MUTED, fontSize: "12px", margin: 0, borderTop: HAIRLINE, paddingTop: "8px" },
 	  empty: { color: MUTED, margin: 0 },
 	  // Visually hidden live region: it only exists so phase changes (and one-shot
@@ -3162,6 +3540,122 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	  if (!caveat) return null;
 	  return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.modeNote, children: caveat });
 	}
+	function DecisionBrief({ plan, open, onToggle, t }) {
+	  if (!plan) return null;
+	  const primary = PLAN_BUCKETS.includes(plan.primary) ? plan.primary : "done";
+	  const count = primary === "done" ? 0 : plan.counts[primary];
+	  const present = PLAN_BUCKETS.filter((bucket) => plan.counts[bucket] > 0);
+	  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: S.brief, "data-dsh-cli-doctor-brief": "", role: "region", "aria-label": t("plan.brief.title"), children: [
+	    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: S.briefMain, children: [
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.briefEyebrow, children: t("plan.brief.title") }),
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { role: "heading", "aria-level": "3", style: S.briefHeadline, children: t(`plan.brief.headline.${primary}`, { count }) }),
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.briefDetail, children: t(`plan.brief.detail.${primary}`) }),
+	      present.length ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("ul", { style: S.briefChips, children: present.map((bucket) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("li", { style: S.briefChip, "data-dsh-cli-doctor-brief-chip": bucket, children: `${t(`plan.brief.${bucket}`)} ${plan.counts[bucket]}` }, bucket)) }) : null
+	    ] }),
+	    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { style: S.briefActions, children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+	      "button",
+	      {
+	        type: "button",
+	        style: S.copyPrimary,
+	        "aria-expanded": open ? "true" : "false",
+	        onClick: onToggle,
+	        children: open ? t("plan.close") : t("plan.open")
+	      }
+	    ) })
+	  ] });
+	}
+	function ActionPlanEntry({ entry, bucket, t, onCopyCommand }) {
+	  const tone = TONES[entry.recommendationTone] || "inherit";
+	  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("li", { style: S.planItem, "data-dsh-cli-doctor-plan-entry": bucket, "data-dsh-cli-doctor-plan-key": entry.key, children: [
+	    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: S.planItemHead, children: [
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("strong", { style: S.planName, children: entry.name }),
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: S.planMeta, children: managerTitle(entry.manager, t) }),
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: S.planVersions, children: `${entry.current || t("report.value.unverified")} → ${entry.latest || t("report.value.targetUnknown")}` }),
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: { ...S.planMeta, color: tone, fontWeight: 600 }, children: entry.recommendation })
+	    ] }),
+	    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: { ...S.planReason, color: tone }, children: entry.rationale }),
+	    bucket === "safe" && entry.showCommand ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: S.planCommandRow, children: [
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("code", { style: S.planCode, children: entry.command }),
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+	        "button",
+	        {
+	          type: "button",
+	          style: S.linkButton,
+	          onClick: () => onCopyCommand(entry.command),
+	          "aria-label": t("panel.row.copyCommandAria", { name: entry.name }),
+	          children: t("panel.row.copyCommand")
+	        }
+	      )
+	    ] }) : null,
+	    bucket === "safe" && !entry.showCommand ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.planMeta, children: t("plan.noCommand") }) : null
+	  ] });
+	}
+	function ActionPlan({
+	  plan,
+	  open,
+	  mode,
+	  stale,
+	  degradedCount = 0,
+	  degradedRun,
+	  onCopy,
+	  onCopyCommand,
+	  t
+	}) {
+	  if (!open) return null;
+	  const sections = [
+	    ["blocked", "plan.section.blocked", "plan.hint.blocked", "plan.empty.blocked"],
+	    ["safe", "plan.section.safe", "plan.hint.safe", "plan.empty.safe"],
+	    ["review", "plan.section.review", "plan.hint.review", "plan.empty.review"],
+	    ["unknown", "plan.section.unknown", "plan.hint.unknown", "plan.empty.unknown"]
+	  ];
+	  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: S.plan, "data-dsh-cli-doctor-plan": "", role: "region", "aria-label": t("plan.title"), children: [
+	    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: S.planHead, children: [
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { role: "heading", "aria-level": "3", style: S.planTitle, children: t("plan.title") }),
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", style: S.button, onClick: onCopy, children: t("plan.copy") })
+	    ] }),
+	    mode === "fast" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.planWarn, role: "note", children: t("plan.trust.fast") }) : null,
+	    stale ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.planWarn, role: "note", children: t("plan.trust.stale") }) : null,
+	    degradedCount > 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.planWarn, role: "note", children: t("plan.trust.degraded", { count: degradedCount }) }) : null,
+	    degradedRun ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.planWarn, role: "note", children: t("plan.trust.degradedRun") }) : null,
+	    plan.counts.total === 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.planHint, children: t("plan.emptyAll") }) : null,
+	    sections.map(([bucket, titleKey, hintKey, emptyKey]) => {
+	      const entries = plan.buckets[bucket];
+	      return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: S.planSection, "data-dsh-cli-doctor-plan-section": bucket, children: [
+	        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { role: "heading", "aria-level": "4", style: S.planSectionTitle, children: t("plan.section.withCount", { title: t(titleKey), count: entries.length }) }),
+	        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.planHint, children: t(hintKey) }),
+	        entries.length ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("ul", { style: S.planList, children: entries.map((entry) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+	          ActionPlanEntry,
+	          {
+	            entry,
+	            bucket,
+	            t,
+	            onCopyCommand
+	          },
+	          entry.key
+	        )) }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.planHint, children: t(emptyKey) })
+	      ] }, bucket);
+	    }),
+	    plan.dependencyRiskCount > 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: S.planSection, "data-dsh-cli-doctor-plan-section": "dependencies", children: [
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { role: "heading", "aria-level": "4", style: S.planSectionTitle, children: t("plan.section.dependencies") }),
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.planHint, children: t("plan.dependencies.summary", {
+	        count: plan.dependencyRiskCount,
+	        conflicts: plan.conflictCount,
+	        uncertain: plan.uncertainCount
+	      }) }),
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("ul", { style: S.planList, children: plan.dependencyRisks.map((entry) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("li", { style: S.planHint, "data-dsh-cli-doctor-plan-dependency": entry.key, children: t("plan.dependencies.line", {
+	        name: entry.name,
+	        manager: managerTitle(entry.manager, t),
+	        conflicts: entry.conflicts,
+	        uncertain: entry.uncertain
+	      }) }, entry.key)) })
+	    ] }) : null,
+	    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: S.planSection, children: [
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { role: "heading", "aria-level": "4", style: S.planSectionTitle, children: t("plan.section.verify") }),
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.planVerify, children: t("plan.verify.body") }),
+	      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.planHint, children: t("plan.disclaimer") })
+	    ] })
+	  ] });
+	}
 	function CliDoctorPanel() {
 	  const t = useTranslate();
 	  const state2 = useStore();
@@ -3196,7 +3690,8 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	    density,
 	    expandedKeys,
 	    onlyActionable,
-	    history
+	    history,
+	    planOpen
 	  } = state2;
 	  const [copyFeedback, setCopyFeedback] = (0, import_react4.useState)(null);
 	  const [copyFallback, setCopyFallback] = (0, import_react4.useState)(null);
@@ -3250,6 +3745,7 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	    return () => clearTimeout(timer2);
 	  }, [copyFeedback]);
 	  const counts = (0, import_react4.useMemo)(() => summarize(report, t), [report, t]);
+	  const plan = (0, import_react4.useMemo)(() => buildActionPlan(report, t), [report, t]);
 	  const skipped = (0, import_react4.useMemo)(() => skippedChecks(report), [report]);
 	  const blocks = (0, import_react4.useMemo)(() => {
 	    const toolOptions = { summaryFilter, statuses, searchQuery, onlyActionable, dict: t };
@@ -3312,6 +3808,14 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	    if (!report) return;
 	    const text = kind === "json" ? buildJsonReport(report) : buildMarkdownReport(report, copyMeta);
 	    await copyWithText(text, kind);
+	  };
+	  const onCopyPlan = () => {
+	    if (!report) return;
+	    const text = buildActionPlanMarkdown(report, {
+	      ...copyMeta,
+	      degradedRun: degradedRunNotice || null
+	    });
+	    void copyWithText(text, "plan");
 	  };
 	  const onCopyCommand = (command) => {
 	    if (typeof command === "string" && command) void copyWithText(command, "command");
@@ -3488,6 +3992,29 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 	                reason: entry.reasonLabel
 	              }) }, `${index}-${entry.manager}-${entry.reason}`)) }) : null
 	            ] }) : null,
+	            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+	              DecisionBrief,
+	              {
+	                plan,
+	                open: planOpen,
+	                onToggle: () => setPlanOpen(!planOpen),
+	                t
+	              }
+	            ),
+	            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+	              ActionPlan,
+	              {
+	                plan,
+	                open: planOpen,
+	                mode,
+	                stale: expired,
+	                degradedCount,
+	                degradedRun: degradedRunNotice,
+	                onCopy: onCopyPlan,
+	                onCopyCommand,
+	                t
+	              }
+	            ),
 	            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Toolbar, { toolbar: toolbarPayload, actions: toolbarActions, searchRef, running, t }),
 	            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(ModeNote, { mode, t }),
 	            expired ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: S.expired, role: "status", children: t("panel.expired", { age: relativeTime(effectiveCheckedAt, Date.now(), t) }) }) : null,

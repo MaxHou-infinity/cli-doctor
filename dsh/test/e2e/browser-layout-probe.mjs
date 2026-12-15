@@ -402,6 +402,45 @@ try {
     truthy('清除筛选 restores the unfiltered view', true, 'filter note removed')
   }
 
+  // CONTRACT v3.1: the real report opens a decision-first action plan in the
+  // actual browser, and opening it must not create a second scroll container.
+  const planButton = await evaluate(`(() => {
+    const button = [...document.querySelectorAll('[data-dsh-cli-doctor] button')]
+      .find((el) => (el.textContent || '').includes('查看行动方案'));
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`)
+  truthy('the report exposes the action-plan control', planButton === true)
+  if (planButton) {
+    await waitFor(
+      `Boolean(document.querySelector('[data-dsh-cli-doctor-plan]'))`,
+      { timeoutMs: 15000, intervalMs: 200, label: 'action plan opened' },
+    )
+    const planState = await evaluate(`(() => {
+      const root = document.querySelector('[data-dsh-cli-doctor]');
+      const plan = document.querySelector('[data-dsh-cli-doctor-plan]');
+      const sections = [...(plan ? plan.querySelectorAll('[data-dsh-cli-doctor-plan-section]') : [])]
+        .map((el) => el.getAttribute('data-dsh-cli-doctor-plan-section'));
+      const scrollers = root ? [...root.querySelectorAll('*')].filter((el) => el.style.overflowY === 'auto').length : -1;
+      const entry = plan ? plan.querySelector('[data-dsh-cli-doctor-plan-entry]') : null;
+      return {
+        sections,
+        entryCount: plan ? plan.querySelectorAll('[data-dsh-cli-doctor-plan-entry]').length : 0,
+        scrollers,
+        hasBrief: Boolean(root && root.querySelector('[data-dsh-cli-doctor-brief]')),
+        hasCopy: Boolean([...document.querySelectorAll('[data-dsh-cli-doctor-plan] button')]
+          .find((el) => (el.textContent || '').includes('复制行动方案'))),
+        hasEntry: Boolean(entry),
+      };
+    })()`)
+    metrics.plan = planState
+    process.stdout.write(`action-plan probe: ${JSON.stringify(planState)}\n`)
+    truthy('the action plan opens in a real browser', planState.scrollers === 1 && planState.sections.length >= 4, JSON.stringify(planState))
+    truthy('the plan shows decision buckets and entries', planState.hasBrief === true && planState.hasEntry === true && planState.entryCount > 0, JSON.stringify(planState))
+    truthy('the plan offers its copy action', planState.hasCopy === true, JSON.stringify(planState))
+  }
+
   process.stdout.write(`\n---- browser-layout-probe: pass=${pass} fail=${fail} ----\n`)
   process.stdout.write(`metrics: ${JSON.stringify(metrics)}\n`)
   if (fail > 0) {

@@ -38,6 +38,7 @@ import {
   runCheck,
   setDensity,
   setOnlyActionable,
+  setPlanOpen,
   setSearchQuery,
   setSortBy,
   setSummaryFilter,
@@ -48,6 +49,7 @@ import {
   useStore,
 } from './store.js';
 import { COPY_FEEDBACK_MS, copyText } from './clipboard.js';
+import { PLAN_BUCKETS, buildActionPlan, buildActionPlanMarkdown } from './plan.js';
 import { buildJsonReport, buildMarkdownReport, buildRecommendedCommands } from './report.js';
 import {
   DEP_RISK_FIELDS,
@@ -114,7 +116,7 @@ const STATE_IDS = ['idle', 'running', 'done', 'error'];
 const RUN_REASON_IDS = ['auto', 'attached', 'manual', 'retry', 'fast'];
 
 /** Copy fallback kinds; the visible label comes from `copy.kind.<id>`. */
-const COPY_KIND_IDS = ['markdown', 'json', 'commands', 'command'];
+const COPY_KIND_IDS = ['markdown', 'json', 'commands', 'command', 'plan'];
 
 const MUTED = 'var(--dsw-alias-label-secondary, rgba(127,127,127,0.9))';
 const HAIRLINE = '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))';
@@ -423,6 +425,63 @@ const S = {
   diffUp: { color: WARN_COLOR },
   diffDown: { color: 'var(--dsw-alias-state-success-primary, #047857)' },
   diffNote: { margin: 0, fontSize: '12px', color: MUTED },
+  brief: {
+    border: `1px solid var(--dsw-alias-brand-primary, #2563eb)`,
+    borderRadius: '8px',
+    padding: '12px',
+    background: CARD_BG,
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '10px',
+  },
+  briefMain: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '220px', flex: '1 1 320px' },
+  briefEyebrow: { margin: 0, fontSize: '11px', color: MUTED, fontWeight: 600, letterSpacing: '0.04em' },
+  briefHeadline: { margin: 0, fontSize: '15px', fontWeight: 600 },
+  briefDetail: { margin: 0, fontSize: '12px', color: MUTED },
+  briefChips: { display: 'flex', flexWrap: 'wrap', gap: '6px', margin: 0, padding: 0, listStyle: 'none' },
+  briefChip: { border: HAIRLINE, borderRadius: '999px', padding: '2px 8px', fontSize: '12px' },
+  briefActions: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' },
+  plan: {
+    border: HAIRLINE,
+    borderRadius: '8px',
+    padding: '12px',
+    background: CARD_BG,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '10px',
+  },
+  planHead: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '10px' },
+  planTitle: { margin: 0, fontSize: '14px', fontWeight: 600 },
+  planSection: { borderTop: HAIRLINE, paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px' },
+  planSectionTitle: { margin: 0, fontSize: '13px', fontWeight: 600 },
+  planHint: { margin: 0, fontSize: '12px', color: MUTED },
+  planList: { margin: 0, padding: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: '8px' },
+  planItem: { border: HAIRLINE, borderRadius: '6px', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: '4px' },
+  planItemHead: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '8px' },
+  planName: { fontSize: '13px', fontWeight: 600 },
+  planMeta: { fontSize: '12px', color: MUTED },
+  planVersions: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: '12px', color: MUTED },
+  planReason: { margin: 0, fontSize: '12px' },
+  planCommandRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' },
+  planCode: {
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+    fontSize: '12px',
+    padding: '3px 6px',
+    border: HAIRLINE,
+    borderRadius: '4px',
+    overflowWrap: 'anywhere',
+  },
+  planWarn: {
+    border: `1px solid ${WARN_COLOR}`,
+    borderRadius: '6px',
+    padding: '8px 10px',
+    color: WARN_COLOR,
+    fontSize: '12px',
+    margin: 0,
+  },
+  planVerify: { margin: 0, fontSize: '12px', color: MUTED },
   footer: { color: MUTED, fontSize: '12px', margin: 0, borderTop: HAIRLINE, paddingTop: '8px' },
   empty: { color: MUTED, margin: 0 },
   // Visually hidden live region: it only exists so phase changes (and one-shot
@@ -981,6 +1040,166 @@ function ModeNote({ mode, t }) {
 }
 
 /**
+ * Decision-first summary: one plain-language next step plus the bucket counts.
+ * It does not hide or filter the report; opening the plan only reveals the
+ * structured interpretation of the same data (CONTRACT.md §v3.1).
+ */
+function DecisionBrief({ plan, open, onToggle, t }) {
+  if (!plan) return null;
+  const primary = PLAN_BUCKETS.includes(plan.primary) ? plan.primary : 'done';
+  const count = primary === 'done' ? 0 : plan.counts[primary];
+  const present = PLAN_BUCKETS.filter((bucket) => plan.counts[bucket] > 0);
+  return (
+    <div style={S.brief} data-dsh-cli-doctor-brief="" role="region" aria-label={t('plan.brief.title')}>
+      <div style={S.briefMain}>
+        <p style={S.briefEyebrow}>{t('plan.brief.title')}</p>
+        <div role="heading" aria-level="3" style={S.briefHeadline}>
+          {t(`plan.brief.headline.${primary}`, { count })}
+        </div>
+        <p style={S.briefDetail}>{t(`plan.brief.detail.${primary}`)}</p>
+        {present.length ? (
+          <ul style={S.briefChips}>
+            {present.map((bucket) => (
+              <li key={bucket} style={S.briefChip} data-dsh-cli-doctor-brief-chip={bucket}>
+                {`${t(`plan.brief.${bucket}`)} ${plan.counts[bucket]}`}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+      <div style={S.briefActions}>
+        <button
+          type="button"
+          style={S.copyPrimary}
+          aria-expanded={open ? 'true' : 'false'}
+          onClick={onToggle}
+        >
+          {open ? t('plan.close') : t('plan.open')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** One tool entry inside an action-plan bucket. */
+function ActionPlanEntry({ entry, bucket, t, onCopyCommand }) {
+  const tone = TONES[entry.recommendationTone] || 'inherit';
+  return (
+    <li style={S.planItem} data-dsh-cli-doctor-plan-entry={bucket} data-dsh-cli-doctor-plan-key={entry.key}>
+      <div style={S.planItemHead}>
+        <strong style={S.planName}>{entry.name}</strong>
+        <span style={S.planMeta}>{managerTitle(entry.manager, t)}</span>
+        <span style={S.planVersions}>{`${entry.current || t('report.value.unverified')} → ${entry.latest || t('report.value.targetUnknown')}`}</span>
+        <span style={{ ...S.planMeta, color: tone, fontWeight: 600 }}>{entry.recommendation}</span>
+      </div>
+      <p style={{ ...S.planReason, color: tone }}>{entry.rationale}</p>
+      {bucket === 'safe' && entry.showCommand ? (
+        <div style={S.planCommandRow}>
+          <code style={S.planCode}>{entry.command}</code>
+          <button
+            type="button"
+            style={S.linkButton}
+            onClick={() => onCopyCommand(entry.command)}
+            aria-label={t('panel.row.copyCommandAria', { name: entry.name })}
+          >
+            {t('panel.row.copyCommand')}
+          </button>
+        </div>
+      ) : null}
+      {bucket === 'safe' && !entry.showCommand ? <p style={S.planMeta}>{t('plan.noCommand')}</p> : null}
+    </li>
+  );
+}
+
+/**
+ * The expandable read-only action plan (CONTRACT.md §v3.1). It is derived from
+ * the same report shown above, keeps the existing empty/loading/error structure
+ * untouched, and never invokes host commands — the one copy action goes through
+ * the same clipboard seam as the report and command copy.
+ */
+function ActionPlan({
+  plan, open, mode, stale, degradedCount = 0, degradedRun, onCopy, onCopyCommand, t,
+}) {
+  if (!open) return null;
+  const sections = [
+    ['blocked', 'plan.section.blocked', 'plan.hint.blocked', 'plan.empty.blocked'],
+    ['safe', 'plan.section.safe', 'plan.hint.safe', 'plan.empty.safe'],
+    ['review', 'plan.section.review', 'plan.hint.review', 'plan.empty.review'],
+    ['unknown', 'plan.section.unknown', 'plan.hint.unknown', 'plan.empty.unknown'],
+  ];
+  return (
+    <div style={S.plan} data-dsh-cli-doctor-plan="" role="region" aria-label={t('plan.title')}>
+      <div style={S.planHead}>
+        <div role="heading" aria-level="3" style={S.planTitle}>{t('plan.title')}</div>
+        <button type="button" style={S.button} onClick={onCopy}>{t('plan.copy')}</button>
+      </div>
+      {mode === 'fast' ? <p style={S.planWarn} role="note">{t('plan.trust.fast')}</p> : null}
+      {stale ? <p style={S.planWarn} role="note">{t('plan.trust.stale')}</p> : null}
+      {degradedCount > 0 ? (
+        <p style={S.planWarn} role="note">{t('plan.trust.degraded', { count: degradedCount })}</p>
+      ) : null}
+      {degradedRun ? <p style={S.planWarn} role="note">{t('plan.trust.degradedRun')}</p> : null}
+      {plan.counts.total === 0 ? <p style={S.planHint}>{t('plan.emptyAll')}</p> : null}
+      {sections.map(([bucket, titleKey, hintKey, emptyKey]) => {
+        const entries = plan.buckets[bucket];
+        return (
+          <div key={bucket} style={S.planSection} data-dsh-cli-doctor-plan-section={bucket}>
+            <div role="heading" aria-level="4" style={S.planSectionTitle}>
+              {t('plan.section.withCount', { title: t(titleKey), count: entries.length })}
+            </div>
+            <p style={S.planHint}>{t(hintKey)}</p>
+            {entries.length ? (
+              <ul style={S.planList}>
+                {entries.map((entry) => (
+                  <ActionPlanEntry
+                    key={entry.key}
+                    entry={entry}
+                    bucket={bucket}
+                    t={t}
+                    onCopyCommand={onCopyCommand}
+                  />
+                ))}
+              </ul>
+            ) : (
+              <p style={S.planHint}>{t(emptyKey)}</p>
+            )}
+          </div>
+        );
+      })}
+      {plan.dependencyRiskCount > 0 ? (
+        <div style={S.planSection} data-dsh-cli-doctor-plan-section="dependencies">
+          <div role="heading" aria-level="4" style={S.planSectionTitle}>{t('plan.section.dependencies')}</div>
+          <p style={S.planHint}>
+            {t('plan.dependencies.summary', {
+              count: plan.dependencyRiskCount,
+              conflicts: plan.conflictCount,
+              uncertain: plan.uncertainCount,
+            })}
+          </p>
+          <ul style={S.planList}>
+            {plan.dependencyRisks.map((entry) => (
+              <li key={entry.key} style={S.planHint} data-dsh-cli-doctor-plan-dependency={entry.key}>
+                {t('plan.dependencies.line', {
+                  name: entry.name,
+                  manager: managerTitle(entry.manager, t),
+                  conflicts: entry.conflicts,
+                  uncertain: entry.uncertain,
+                })}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      <div style={S.planSection}>
+        <div role="heading" aria-level="4" style={S.planSectionTitle}>{t('plan.section.verify')}</div>
+        <p style={S.planVerify}>{t('plan.verify.body')}</p>
+        <p style={S.planHint}>{t('plan.disclaimer')}</p>
+      </div>
+    </div>
+  );
+}
+
+/**
  * The main-slot page. Takes no props: state and the mount bootstrap come from
  * the module store, so switching panels away and back preserves the report.
  *
@@ -995,6 +1214,7 @@ export function CliDoctorPanel() {
     notice, cancelling, runReason, summaryFilter,
     degraded, degradedCount, degradedRun,
     searchQuery, ecosystems, statuses, includeDependencies, sortBy, density, expandedKeys, onlyActionable, history,
+    planOpen,
   } = state;
 
   const [copyFeedback, setCopyFeedback] = useState(null);
@@ -1068,6 +1288,7 @@ export function CliDoctorPanel() {
   }, [copyFeedback]);
 
   const counts = useMemo(() => summarize(report, t), [report, t]);
+  const plan = useMemo(() => buildActionPlan(report, t), [report, t]);
   const skipped = useMemo(() => skippedChecks(report), [report]);
   // Toolbar + summary-card filter pipeline (CONTRACT.md §v2.15): ecosystem,
   // status, actionable and search compose; sorting applies inside each block so
@@ -1160,6 +1381,15 @@ export function CliDoctorPanel() {
     // A copy must never mutate the report or touch the network (v2.8).
     const text = kind === 'json' ? buildJsonReport(report) : buildMarkdownReport(report, copyMeta);
     await copyWithText(text, kind);
+  };
+  /** Copy the decision-first Markdown plan through the same clipboard seam. */
+  const onCopyPlan = () => {
+    if (!report) return;
+    const text = buildActionPlanMarkdown(report, {
+      ...copyMeta,
+      degradedRun: degradedRunNotice || null,
+    });
+    void copyWithText(text, 'plan');
   };
   /** Row-level 「复制命令」 (v2.15). */
   const onCopyCommand = (command) => {
@@ -1387,6 +1617,23 @@ export function CliDoctorPanel() {
                 ) : null}
               </div>
             ) : null}
+            <DecisionBrief
+              plan={plan}
+              open={planOpen}
+              onToggle={() => setPlanOpen(!planOpen)}
+              t={t}
+            />
+            <ActionPlan
+              plan={plan}
+              open={planOpen}
+              mode={mode}
+              stale={expired}
+              degradedCount={degradedCount}
+              degradedRun={degradedRunNotice}
+              onCopy={onCopyPlan}
+              onCopyCommand={onCopyCommand}
+              t={t}
+            />
             <Toolbar toolbar={toolbarPayload} actions={toolbarActions} searchRef={searchRef} running={running} t={t} />
             <ModeNote mode={mode} t={t} />
             {expired ? (

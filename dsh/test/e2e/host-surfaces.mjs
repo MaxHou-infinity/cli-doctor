@@ -287,8 +287,9 @@ if (!tool) {
   truthy('tool description states no upgrades', /不执行任何升级/.test(tool.description ?? ''), String(tool.description))
   eq('tool parameters are a JSON-Schema object', 'object', tool.parameters?.type)
   eq('tool parameters forbid unknown keys', false, tool.parameters?.additionalProperties)
-  eq('tool parameters accept only includeDetails', 'includeDetails', Object.keys(tool.parameters?.properties ?? {}).join(','))
+  eq('tool parameters accept only includeDetails and includePlan', 'includeDetails,includePlan', Object.keys(tool.parameters?.properties ?? {}).join(','))
   eq('includeDetails is a boolean', 'boolean', tool.parameters?.properties?.includeDetails?.type)
+  eq('includePlan is a boolean', 'boolean', tool.parameters?.properties?.includePlan?.type)
   eq('tool output declares a schema', 'object', tool.output?.schema?.type)
   truthy('tool output schema carries the contract fields', ['available', 'checkedAt', 'ageMs', 'stale', 'mode', 'summary', 'degraded', 'degradedRun', 'hint']
     .every((key) => Object.prototype.hasOwnProperty.call(tool.output.schema.properties ?? {}, key)),
@@ -296,6 +297,7 @@ if (!tool) {
   const actionablesProp = tool.output.schema.properties?.actionables
   truthy('tool output schema carries optional actionables', actionablesProp !== undefined)
   if (actionablesProp) eq('actionables is an array of names', 'array', actionablesProp.type)
+  truthy('tool output schema carries optional plan', tool.output.schema.properties?.plan !== undefined)
   truthy('execute is a function', typeof tool.execute === 'function')
   truthy('render is a function', typeof tool.output?.render === 'function')
 
@@ -370,6 +372,15 @@ if (tool) {
   truthy('actionables are non-empty strings', details.actionables.length > 0 && details.actionables.every((name) => typeof name === 'string' && name !== ''), JSON.stringify(details.actionables))
   eq('actionables stay within the 50-entry contract bound', true, details.actionables.length <= 50)
   eq('read-only execute never spawns a second diagnosis', before, harness.spawnCalls.length)
+
+  const planned = await tool.execute({ includePlan: true }, {})
+  truthy('includePlan returns a plan object', planned.plan && typeof planned.plan === 'object', JSON.stringify(planned.plan))
+  eq('plan counts cover the four buckets', 1, planned.plan?.counts?.safe)
+  eq('plan counts manual-review tools', 4, planned.plan?.counts?.review)
+  eq('plan counts dependency risks', 1, planned.plan?.counts?.dependencyRisks)
+  eq('plan safe bucket lists only the recommended tool', 'ripgrep', planned.plan?.safe?.join(','))
+  truthy('plan never exposes upgrade commands', JSON.stringify(planned.plan).includes('brew upgrade') === false, JSON.stringify(planned.plan))
+  eq('includePlan execute still never spawns', before, harness.spawnCalls.length)
 
   const blocks = tool.output.render({}, details)
   const text = String(blocks?.[0]?.text ?? '')
