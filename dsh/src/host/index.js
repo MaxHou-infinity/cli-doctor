@@ -61,7 +61,10 @@
  * marker branch that accepts the `dsh-auth-*` cookie exists because the DSH
  * Desktop shell serves the Web GUI from `dsh-app://app/` and forwards its
  * requests after deleting `Origin` and `sec-fetch-site` — the signed cookie it
- * attaches in their place is the only signal such a request carries.
+ * attaches in their place is the only signal such a request carries. DSH
+ * 0.3.0+ uses a distinct in-memory `dsh-desktop-session` credential for that
+ * forwarding instead of a host browser-session cookie, so both credentials
+ * count as the same desktop marker.
  *
  * Testing seams (all optional, defaults are the production values): `spawn`,
  * `execPath`, `checkPath`, `checkTimeoutMs` / `timeoutMs`, `maxOutputBytes`,
@@ -167,6 +170,8 @@ const CHILD_ENV_HYGIENE = {
 
 /** Harness browser-auth cookie prefix minted by the host connection layer. */
 const BROWSER_AUTH_COOKIE_PREFIX = 'dsh-auth-'
+/** DSH 0.3.0+ Desktop's private in-memory credential (never a browser cookie). */
+const DESKTOP_SESSION_COOKIE = 'dsh-desktop-session'
 
 /** Package root: this file is <pkg>/src/host/index.js. */
 const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -280,10 +285,24 @@ function parseLoopbackAuthority(host) {
   return url
 }
 
-/** Whether a Cookie header carries a host browser-auth credential. */
+/**
+ * Whether a Cookie header carries one of the host-issued credentials that a
+ * Desktop forwarding request uses when it has no Origin / Sec-Fetch-Site.
+ * Both the older `dsh-auth-*` browser-session cookie and DSH 0.3.0+'s
+ * `dsh-desktop-session` cookie are accepted, but only as an exact cookie name;
+ * the Host's own authentication gate remains the authority on the credential.
+ */
 function carriesBrowserAuthCookie(header) {
   if (typeof header !== 'string' || header === '') return false
-  return header.split(';').some(segment => segment.trim().startsWith(BROWSER_AUTH_COOKIE_PREFIX))
+  return header.split(';').some(segment => {
+    const pair = segment.trim()
+    const equals = pair.indexOf('=')
+    if (equals < 0) return false
+    const name = pair.slice(0, equals).trim()
+    const value = pair.slice(equals + 1).trim()
+    if (value === '') return false
+    return name.startsWith(BROWSER_AUTH_COOKIE_PREFIX) || name === DESKTOP_SESSION_COOKIE
+  })
 }
 
 /**

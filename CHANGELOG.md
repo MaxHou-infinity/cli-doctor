@@ -2,6 +2,15 @@
 
 从 0.2.0 起，Agent Skill、CLI 和 Codex 侧栏插件采用同一版本号，分别记录在 `SKILL.md`、`package.json` 和 `plugin.json` 中。DSH 侧栏插件（`dsh/`）同样按仓库统一版本号发布。
 
+## 0.5.1
+
+修复 **DSH Desktop 0.3.0 侧栏插件请求被拒绝**的问题：界面显示「检查未完成：请求被拒绝：面板未获得本机授权，请从本机 DSH 界面重试。」
+
+- **根因**：DSH 0.3.0 的 Desktop 请求认证改用进程内的 `dsh-desktop-session` cookie（由 Electron 主进程注入；转发时会删除 `Origin` 与 `Sec-Fetch-Site`，也不再携带 `dsh-auth-*` cookie）。插件的 loopback fence 只接受 `dsh-auth-*` 作为 Desktop 转发标记，于是把真实桌面面板的 `/health`、`/snapshot`、`POST /check` 都判成 `403 forbidden`。
+- **修复**：`carriesBrowserAuthCookie` 现在接受**精确且非空**的 `dsh-desktop-session` cookie，与 `dsh-auth-*` 同等作为 Desktop 转发标记；`x-dsh-desktop-session`、`dsh-desktop-session-extra`、空值等近似名仍拒绝。loopback socket、loopback Host 与同源 Origin 检查不变；凭证真实性仍由 DSH Host 的 connection authentication 在插件前校验。
+- **回归**：Host 单测新增 GET `/health` 与 POST `/check` 带上 `dsh-desktop-session` 标记的通过用例，并新增近似名/空值拒绝用例；真实 DSH **0.3.0-rc.2 Desktop** 侧栏面板复验诊断从「诊断失败」恢复为「诊断完成」（101 工具 / 64 有更新 / 29 建议更新）。
+- 四处版本联动到 **0.5.1**；其余行为与 0.5.0 一致。
+
 ## 0.5.0
 
 DSH 侧栏插件 **0.5.0「行动方案」**：把「看到了报告」推进到「知道下一步做什么」。依然保持全程只读：只生成判断、方案与可复制的命令，不执行升级，也不提供自动执行入口。

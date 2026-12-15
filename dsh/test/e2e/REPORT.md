@@ -803,3 +803,64 @@ placeholder 属性断言、focus 断言不得序列化 DOM 元素。未修改 `s
 - `checkTimeoutMs` 超时分支（单测覆盖；e2e 显式 1 条 unverified）。
 - npm registry 的 `0.5.0` 发布未执行（本会话 `npm whoami` 返回 401）；GitHub tag / push / Release 由发版流程处理。
 - 手动截图审核（真实 Chrome 已做布局/点击/滚动数值验证，未生成截图评审）。
+
+---
+
+## 12. v0.5.1 桌面认证修复验证（2026-12-15）
+
+### 12.1 真实 DSH Desktop 故障与根因
+
+在真实 DSH Desktop **0.3.0-rc.2**（profile `desktop`，`dsh-cli-doctor` 为指向本仓库 `dsh/` 的 link）
+中打开 CLI Doctor 侧栏，初始可见 `CLI Doctor 插件版本 0.5.0` 与
+「检查未完成：请求被拒绝：面板未获得本机授权，请从本机 DSH 界面重试。」，报告无法加载。
+
+根因来自宿主契约变化（已读 app.asar 内源码确认）：
+
+- `@deepseek-ai/dsh-host-authentication-desktop` 为 Desktop 自有 Host 注册私有凭证
+  Cookie `dsh-desktop-session=<secret>`；
+- Electron 主进程 `forwardWebRequest` 把 `dsh-app://app` 的插件请求转发到 `127.0.0.1` 时，删除
+  `origin`、`cookie`、`sec-fetch-site`，再设置 `cookie: dsh-desktop-session=…`；
+- 插件 `carriesBrowserAuthCookie` 之前只识别 `dsh-auth-*`，于是真实 Desktop 的
+  `/health`、`/snapshot`、`POST /check` 全部被插件自己的 403 fence 拒绝。
+
+### 12.2 修复
+
+- `dsh/src/host/index.js`：Cookie 标记解析改为按段拆分，接受旧 `dsh-auth-*` 前缀与
+  **精确、非空**的 `dsh-desktop-session`；`x-dsh-desktop-session`、`dsh-desktop-session-extra`、
+  空值仍拒绝。loopback socket / loopback Host / 同源 Origin 检查未放宽，凭证真实性仍由
+  DSH Host connection authentication 在插件前校验。
+- `dsh/test/host.test.mjs` 新增 `dsh-desktop-session` 的 GET `/health` + POST `/check` 通过用例
+  （POST 仅 spawn 一次）与近似名/空值拒绝断言；0.5.0 的 `dsh-auth-*` 用例保留。
+- 版本四处联动 **0.5.1**；`lib/client.js` 重新构建（仅注入版本号 0.5.0 → 0.5.1），新 sha256
+  `afbf187d73b486bf063cd1d980625075d4e1b2bb288320870e0e45673ecd7f96`，已更新
+  `build-repro.sh` 的 `EXPECTED_CLIENT_SHA256`。
+
+### 12.3 真实 Desktop 复验（不是仅 Chrome 直连）
+
+为避免打断正在运行的 Host，使用 DSH 自带的 profile HMR 队列触发重编译：临时向
+`~/.dsh/profiles/desktop/cordis.patch.yml` 追加一行注释（随后精确删除，恢复为原始 1,855 B），
+使 HMR 比较到 linked 包中已变化的 Host 文件并重新装载插件。随后在真实 DSH Desktop 窗口点击
+「一键诊断当前状态」：状态从「诊断失败」→「诊断中（已等待 1.0 s）」→约 1 分 7 秒后
+「当前状态：诊断完成」。面板显示 101 工具 / 64 有可用更新 / 29 建议更新 / 36 需核验或暂缓 /
+11 目标待核验、依赖 164（冲突 17 / 待核验 59），并显示新的「下一步」简报与结果列表；
+`cli_doctor_report` 的提示摘要也更新为同一份新快照（`上次检查 刚刚，full 模式`）。
+无任何 403 授权错误。
+
+### 12.4 回归验证
+
+- `cd dsh && npm run verify`：**262/262**（+1 新 Desktop cookie 回归测试）。
+- DSH **0.3.0-rc.2** full e2e（`E2E_DSH_HOME=.dsh-test/v051-rc2`）：9/9 阶段 ALL STAGES PASSED。
+- DSH **0.2.2-rc.5** full e2e（`E2E_DSH_HOME=.dsh-test/v051-rc5`）：9/9 阶段 ALL STAGES PASSED。
+- 阶段计数（0.3.0-rc.2 / 0.2.2-rc.5）：build 26、loader 186、view 417、panel 266、purity 14、
+  codex 16、e2e-api **340 / 345**（内嵌 host-surfaces 112）、failure 20（1 unverified timeout）、
+  browser 2（内嵌 probe 29）。本轮使用全新的 `E2E_DSH_HOME`，profile 初次初始化多 1 条 PASS
+  （`profile init exit code` + `profile carries the web app bundle`，替代旧目录的
+  `profile 'scratch' already carries ...`），因此 e2e-api 比 0.5.0 旧目录计数各 +1；断言覆盖不变。
+- `npm pack --dry-run`：仍 12 个文件（含 CONTRACT/README/locale/icon/lib/bin/src/host；不含 test/scripts/node_modules）。
+
+### 12.5 未验证 / 边界
+
+- 0.3 的 Host auth gate 对 HTTP 外部调用仍以 browser-session cookie 测试；`dsh-desktop-session`
+  路径由 Host 模块单测 + 真实 DSH Desktop 面板复验覆盖（无法也不应在无凭证下伪造 Desktop 私有 Cookie 做 HTTP e2e）。
+- `checkTimeoutMs` 路径仍只由单测覆盖（e2e 1 条显式 unverified）。
+- npm registry 的 `0.5.1` 发布仍依赖有效 npm 登录；GitHub 侧由发版流程另行 push/tag/release。

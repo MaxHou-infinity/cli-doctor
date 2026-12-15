@@ -446,3 +446,12 @@ operational_review }`。**渲染必须对未知字段/null 宽容**：任何字�
 - 四处版本联动到 **0.5.0**；CHANGELOG 增加 `## 0.5.0`；根 README / README.en 的「当前版本」同步从 0.3.0 更新为 0.5.0；`dsh/README.md` 与 locale 展示描述补行动方案。
 - `cd dsh && npm run verify` 全绿；既有 254 条测试不得回归，并新增 plan 纯函数 / Markdown / jsdom DOM / host agent plan 覆盖。
 - e2e：更新 `host-surfaces.mjs` 对 `includePlan` 的断言；在 **DSH 0.3.0-rc.2**（当前桌面运行时，使用 app 内 `runtime/cli/bin/dsh`）与既能跑的 0.2.2-rc.5 上均复跑真实 profile 阶段；`EXPECTED_CLIENT_SHA256` 更新为新 `lib/client.js`；`npm pack --dry-run` 仍为 12 个文件（新增 plan 模块已打进 `lib/client.js`，`src/client` 本就不单发；无 test/scripts/node_modules）。
+
+### v3.4 DSH 0.3 Desktop 认证门禁修复（0.5.1）
+
+- **背景事实（DSH 0.3.0-rc.2 实测）**：Desktop 主进程通过 `dsh-host-authentication-desktop` 为自有 Host 注入私有、进程内的 Cookie `dsh-desktop-session=<secret>`；`forwardWebRequest` 转发 `dsh-app://app` 请求时删除 `origin`、`cookie`、`sec-fetch-site`，再以该 Cookie 发往 `127.0.0.1`。与此前 Web 端/0.2 Desktop 的 `dsh-auth-*` browser-session cookie 不同。旧插件只认 `dsh-auth-*`、`sec-fetch-site: same-origin` 或 `Origin` 三者之一，因此把真实 Desktop 的 `/health`、`/snapshot`、`POST /check` 都拒绝为 403，面板显示「检查未完成：请求被拒绝：面板未获得本机授权，请从本机 DSH 界面重试。」
+- `carriesBrowserAuthCookie` 必须同时接受旧 `dsh-auth-*` 前缀与 **精确的 `dsh-desktop-session` Cookie**（值非空）；仅在 Cookie 段名精确匹配，`x-dsh-desktop-session=…`、`dsh-desktop-session-extra=…`、空值均不得通过。
+- 该 Cookie 只是同源围栏的「Desktop 转发标记」，不是凭证校验：真实凭证仍由 DSH Host connection authentication 在插件路由之前验证。loopback socket、loopback Host、同源 Origin / 跨站拒绝检查不得放宽；不带任何标记的请求仍 403（或先被 Host auth 拒绝）。
+- Host 单测必须覆盖：`dsh-desktop-session` 标记让 GET `/health` 与 POST `/check` 成功且只 spawn 一次；近似名/空值仍 403；旧 `dsh-auth-*` 路径不回归。
+- 验收：`cd dsh && npm run verify` **262/262** 全绿（旧 261 条不得回归）；e2e 在 DSH 0.3.0-rc.2 与 0.2.2-rc.5 的既有 profile/浏览器阶段通过（Host 0.3 auth gate 的 HTTP e2e 仍用 browser-session，Desktop session 用 Host 模块单测 + 真实 DSH Desktop 面板复验）。真实 DSH 0.3.0-rc.2 Desktop 中带 `dsh-desktop-session` 的面板诊断必须从 403 恢复为「诊断完成」，并产出正常快照。
+- 版本四处联动到 **0.5.1**，`EXPECTED_CLIENT_SHA256` 更新（构建会把版本号注入 client bundle）；e2e 新增桌面认证回归说明。
