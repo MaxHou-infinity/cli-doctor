@@ -28,6 +28,14 @@
 - **Agent 也能看下一步**：`cli_doctor_report` 新增可选 `includePlan: true`，返回四组工具名与完整计数，
   每组至多 30 条（超出时 `truncated:true`）；**只含工具名、不含升级命令**。默认不传参时输出与 0.4.0 相同。
 
+## v0.5.1：DSH 0.3 Desktop 认证适配
+
+DSH 0.3.0 起，Desktop 壳转发面板请求时会删掉 `Origin` / `Sec-Fetch-Site` 并注入进程内的
+`dsh-desktop-session` cookie（不再是 Web 版使用的 `dsh-auth-*`）。插件的同源围栏同时接受这两种
+Desktop 转发标记（`dsh-desktop-session` 必须为精确的非空 cookie 名），因此侧栏里的诊断请求不再被
+误判为「面板未获得本机授权」。真实凭证仍由 DSH Host connection authentication 在插件路由之前验证；
+loopback socket / loopback Host / 同源 Origin 检查保持不变。0.5.0 的其余行为不变。
+
 ## v2 行为
 
 - **结果缓存**：诊断结果由 Host 保存为快照（含 checkedAt / mode / elapsedMs / 摘要），

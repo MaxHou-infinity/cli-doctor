@@ -2735,7 +2735,7 @@ window.__ModuleLoader__.load({ id: "dsh-cli-doctor", factory: (require) => {
 
 	// src/client/panel.jsx
 	var import_jsx_runtime2 = require("react/jsx-runtime");
-	var BUILD_VERSION = "0.5.0" ? "0.5.0" : null;
+	var BUILD_VERSION = "0.5.1" ? "0.5.1" : null;
 	var TONES = {
 	  anomaly: "var(--dsw-alias-state-warn-primary, #b45309)",
 	  update: "var(--dsw-alias-brand-primary, #2563eb)",

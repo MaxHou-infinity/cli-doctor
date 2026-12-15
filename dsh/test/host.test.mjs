@@ -570,6 +570,9 @@ test('fence rejects a request with no browser marker', async () => {
   await assertForbidden(makeReq({ headers: { host: '127.0.0.1', cookie: 'dsh-other=1; session=2' } }))
   // A cookie that merely contains the prefix inside another name is not a credential.
   await assertForbidden(makeReq({ headers: { host: '127.0.0.1', cookie: 'x-dsh-auth-a=1' } }))
+  await assertForbidden(makeReq({ headers: { host: '127.0.0.1', cookie: 'x-dsh-desktop-session=1' } }))
+  await assertForbidden(makeReq({ headers: { host: '127.0.0.1', cookie: 'dsh-desktop-session=' } }))
+  await assertForbidden(makeReq({ headers: { host: '127.0.0.1', cookie: 'dsh-desktop-session-extra=1' } }))
 })
 
 test('fence rejects cross-site markers and mismatched or invalid Origins', async () => {
@@ -616,6 +619,23 @@ test('fence passes the dsh-auth cookie marker (desktop shell forwarding)', async
   }))
   assert.equal(res.statusCode, 200)
   assert.equal(json(res).ok, true)
+})
+
+test('fence passes the DSH 0.3 dsh-desktop-session marker (desktop shell forwarding)', async () => {
+  const spawnImpl = makeSpawn(child => { succeedWith(child, SAMPLE_REPORT) })
+  const harness = boot({ spawn: spawnImpl })
+  const headers = { host: '127.0.0.1:8787', cookie: 'theme=dark; dsh-desktop-session=private-session-token' }
+  const health = await request(harness.handler, makeReq({ headers }))
+  assert.equal(health.statusCode, 200)
+  assert.equal(json(health).ok, true)
+  const check = await request(harness.handler, makeReq({
+    method: 'POST',
+    url: CHECK,
+    headers,
+  }))
+  assert.equal(check.statusCode, 200)
+  assert.equal(json(check).ok, true)
+  assert.equal(spawnImpl.calls.length, 1, 'the desktop marker reaches the check only after admission')
 })
 
 /* ------------------------------------------------------- diagnosis success */
